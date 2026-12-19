@@ -193,6 +193,42 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** tests the loop logic (round limit, error handling, valid history)
   quickly, for free and the same way every time. The real tools still run.
 
+### D29. Demo login: a customer dropdown (done, 2026-12-19)
+- **Chosen:** pick C001, C002 or C003 from a dropdown labelled "Demo login".
+  Switching customer discards the Agent and clears the chat.
+- **Alternatives:** a URL parameter; Gradio's built-in username and password login.
+- **Why:** quickest way to act as different customers. Clearing on switch keeps
+  one customer's history away from another. Not real authentication (R8).
+
+### D30. UI built with `gr.Blocks` (done, 2026-12-19)
+- **Alternatives:** `gr.ChatInterface`.
+- **Why:** the login dropdown, debug panel and per-tab state are wired by hand
+  and visible; `ChatInterface` hides the state handling.
+
+### D31. A collapsible "Debug: tool calls" panel (done, 2026-12-19)
+- **Chosen:** shows each tool call with arguments, a shortened result, timing,
+  any error, and the turn's total time.
+- **Why:** when something breaks, the trace shows why. Remove before any real
+  customer sees the page.
+
+### D32. No streaming (done, 2026-12-19)
+- **Why:** the loop knows the answer only after all tool rounds; about 2 seconds
+  is an acceptable wait.
+
+### D33. Local only, no Gradio analytics (done, 2026-12-19)
+- **Chosen:** `server_name="127.0.0.1"`, `share=False`, `analytics_enabled=False`.
+- **Why:** `share=True` would create a public link through Gradio's servers,
+  exposing the Groq key's usage and the data. Gradio's usage analytics are off
+  so the app sends nothing to Gradio.
+
+### D34. Problems found by chatting go into the risks table (2026-12-19)
+- **Alternatives:** a separate testing-notes file.
+- **Why:** one place for all known issues, for Day 2 to work through.
+
+### D35. No automated UI tests (2026-12-19)
+- **Why:** `app.py` is thin glue around `Agent.chat()`, which is tested. The UI is
+  checked by running it.
+
 ## Risks and open issues
 
 | ID | Risk or issue | Status | Plan |
@@ -204,3 +240,4 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R5 | A model can answer from its own guess instead of calling a tool or reading the policy. | Open | Day 2: RAG with citations; evals for "correct tool used". |
 | R6 | Rate limits are not modelled. | Deferred | After the MVP, as a practice topic. |
 | R7 | Chat history lives in memory: lost when the app restarts, and it grows with every turn, so each call gets slower and uses more of the free tier's tokens-per-minute limit. | Accepted for MVP (D24) | Later: trimming (never between a tool request and its results), summarising, or a database. |
+| R8 | The demo login is not authentication: anyone with access to the app can pick any customer. | Accepted for local demo (D29) | Before any deployment: real login, with the customer taken from it. |
