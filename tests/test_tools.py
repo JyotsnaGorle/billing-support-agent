@@ -1,6 +1,6 @@
 """Unit tests for billing/tools.py. They test our code, not the model (D19).
 
-Each test gets a fresh database in a temporary folder and a fixed "today",
+Each test gets a fresh database and a fixed "today" (see conftest.py),
 so results never depend on the real date or on earlier tests.
 """
 
@@ -10,15 +10,6 @@ import sqlite3
 import pytest
 
 from billing import tools
-from data.seed import seed
-
-
-@pytest.fixture(autouse=True)
-def fresh_db(tmp_path, monkeypatch):
-    path = seed(tmp_path / "billing.db")
-    monkeypatch.setenv("BILLING_DB", str(path))
-    monkeypatch.setenv("BILLING_TODAY", "2026-12-19")
-    return path
 
 
 # --- get_invoices ---------------------------------------------------------

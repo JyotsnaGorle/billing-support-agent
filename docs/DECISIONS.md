@@ -143,6 +143,56 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** the model cannot file a dispute under a different customer's name.
   It does not stop a dispute on someone else's invoice (R2).
 
+### D21. System prompt with the whole policy, for Day 1 (done, 2026-12-19)
+- **Chosen:** the prompt names the logged-in customer, limits the agent to that
+  customer's billing, says to use tools instead of guessing, forbids promising
+  refunds (§5.4) and asks it to cite policy sections. The full policy is pasted in.
+- **Alternatives:** no policy until Day 2; RAG straight away.
+- **Why:** the policy is one page, so the agent can explain charges from Day 1.
+  Day 2 replaces it with RAG and compares. The "this customer only" rule is a
+  prompt instruction only, which Day 2 evals are expected to break (R1).
+
+### D22. At most 5 tool rounds per customer message (done, 2026-12-19)
+- **Chosen:** `MAX_TOOL_ROUNDS = 5`, then one last model call; if the model still
+  asks for tools, the request is not run and the customer gets a fixed apology.
+- **Why:** a confused model cannot loop forever or run up API calls.
+
+### D23. Groq errors: SDK retries, then a fixed apology (done, 2026-12-19)
+- **Chosen:** rely on the OpenAI SDK's 2 retries (network, 429, 5xx). Anything
+  left (`openai.APIError`) gives the customer a fixed apology; the raw error goes
+  to the terminal log and the turn's trace, never into the history.
+- **Alternatives:** own retry logic; removing the failed turn from the history.
+- **Why:** error text can contain internal details the model might repeat to the
+  customer. Tool results are added before each model call, so the history is
+  always valid when Groq fails, and the chat can continue.
+
+### D24. One Agent object per chat session, history in memory (done, 2026-12-19)
+- **Chosen:** each session has its own `Agent` holding the full message list.
+- **Alternatives:** trimming, summarising, storing history in a database.
+- **Why:** simplest for the MVP. Per session matters for security: a shared
+  history would show one customer's invoices to another. See R7.
+
+### D25. Each turn returns a trace (done, 2026-12-19)
+- **Chosen:** `chat()` returns a `Turn`: reply, tool calls (name, arguments,
+  result, time), error and total time.
+- **Why:** Day 2 evals check which tools were used and measure latency;
+  it also makes debugging possible.
+
+### D26. Temperature 0.2 (done, 2026-12-19)
+- **Why:** low randomness so repeated questions get similar answers, which evals
+  need. Not 0, as some models behave worse with no randomness at all.
+
+### D27. A terminal chat for trying the agent (done, 2026-12-19)
+- **Chosen:** `python -m billing.agent C001` chats in the terminal and prints each
+  tool call, error and timing.
+- **Why:** test the agent before the Gradio UI exists.
+
+### D28. Loop tests with a fake model client (done, 2026-12-19)
+- **Chosen:** `Agent` accepts a `client`; tests pass a `FakeClient` that plays back
+  scripted replies or raises errors. No Groq calls in unit tests.
+- **Why:** tests the loop logic (round limit, error handling, valid history)
+  quickly, for free and the same way every time. The real tools still run.
+
 ## Risks and open issues
 
 | ID | Risk or issue | Status | Plan |
@@ -153,3 +203,4 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R4 | The dispute window depends on today's date, so which invoices can be disputed changes over time and could break evals. | Resolved (D15, D18) | Tests set `BILLING_TODAY`; evals should too. |
 | R5 | A model can answer from its own guess instead of calling a tool or reading the policy. | Open | Day 2: RAG with citations; evals for "correct tool used". |
 | R6 | Rate limits are not modelled. | Deferred | After the MVP, as a practice topic. |
+| R7 | Chat history lives in memory: lost when the app restarts, and it grows with every turn, so each call gets slower and uses more of the free tier's tokens-per-minute limit. | Accepted for MVP (D24) | Later: trimming (never between a tool request and its results), summarising, or a database. |
