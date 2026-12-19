@@ -1,0 +1,142 @@
+# Decisions and risks
+
+A running log of the choices made while building the billing support agent,
+and the known risks. Each step updates this file in the same commit as its
+code. Newest entries go at the bottom of each section.
+
+Status values: **done** (in the code), **decided** (agreed, not yet built).
+
+## Decisions
+
+### D1. LLM access through the OpenAI SDK, pointed at Groq (done, 2026-12-18)
+- **Chosen:** the `openai` Python package with `base_url` set to Groq's
+  OpenAI-compatible endpoint. Base URL, key and model come from `.env`.
+- **Alternatives:** Groq's own SDK; a framework such as LangChain.
+- **Why:** Groq, OpenRouter and a local llama-server all accept the OpenAI API,
+  so switching provider is a `.env` change (a stretch goal). No framework keeps
+  the agent loop visible, which is the point of the exercise.
+
+### D2. Python 3.12 virtual environment (done, 2026-12-18)
+- **Chosen:** `.venv` created with Python 3.12.
+- **Alternatives:** the system default, Python 3.15.
+- **Why:** 3.15 is very new and some of Gradio's dependencies may not have
+  builds for it yet. This was a precaution, not a tested failure.
+
+### D3. Model: `openai/gpt-oss-120b` on Groq (done, 2026-12-19)
+- **Chosen:** `openai/gpt-oss-120b`, also the default in `.env.example` and
+  `billing/config.py`.
+- **Alternatives:** `llama-3.3-70b-versatile` (the original plan);
+  `openai/gpt-oss-20b` (smaller, weaker); `qwen/qwen3.8-27b` (preview only).
+- **Why:** the Llama model returned 404 for our key (see R3). gpt-oss-120b is a
+  production model with tool calling. It cannot make parallel tool calls, which
+  does not matter here: the agent can call tools one after another.
+
+### D4. Product: a usage-billed "Acme Cloud API" (done, 2026-12-19)
+- **Chosen:** a fictional API product with 3 plans and per-call overage.
+- **Alternatives:** a per-seat SaaS tool; a phone or internet contract.
+- **Why:** usage-based charges give the agent something real to explain
+  ("why is this month higher?"), and it leaves room to practice rate limits later.
+
+### D5. Policy first, data second (done, 2026-12-19)
+- **Chosen:** `data/pricing_policy.md` is the specification; the seed script
+  follows it, and constants in the code name the policy section they implement.
+- **Alternatives:** write data and policy together.
+- **Why:** a first attempt wrote both at once and they disagreed (147 extra
+  calls billed at EUR 20 instead of EUR 2.94). The agent explains charges from
+  the policy, so any mismatch makes it give wrong answers.
+
+### D6. Policy scope for the MVP (done, 2026-12-19)
+- **Chosen:** plans, overage, invoice dates, refunds, disputes. EUR, excluding VAT.
+- **Left out:** late fees, seats, service credits, rate limits.
+- **Why:** include only what the 3 tools touch. Section numbers (§2.2 etc.) let
+  the agent cite rules on Day 2.
+
+### D7. Overage billed per call, rounded half up to the cent (done, 2026-12-19)
+- **Chosen:** extra calls x price per call, rounded to the nearest cent, half up
+  (policy §2.2).
+- **Alternatives:** blocks of 1,000 calls, rounded up.
+- **Why:** fair to customers and easy to check by hand. Blocks charged EUR 20
+  for 147 calls.
+
+### D8. Money as integer cents; per-call prices as Decimal text (done, 2026-12-19)
+- **Chosen:** amounts and totals are integer cents (`3194` = EUR 31.94). Per-call
+  prices are text such as `"0.005"`, calculated with Python's `Decimal` and
+  `ROUND_HALF_UP`.
+- **Alternatives:** floats; prices in tenths of a cent.
+- **Why:** floats do not add up exactly (0.1 + 0.2 != 0.3). The Business price is
+  half a cent, which an integer-cents column cannot hold. Python's `round()` uses
+  banker's rounding (`round(0.5) == 0`), which does not match the policy.
+
+### D9. Store invoice totals, and check them (done, 2026-12-19)
+- **Chosen:** `invoices.total_cents` is stored; `seed.py` fails if any total
+  differs from the sum of its line items. It also asserts the worked example in
+  policy §2.2.
+- **Alternatives:** compute totals from line items in every query.
+- **Why:** an issued invoice is a fixed document, so real systems store its
+  total. The check prevents the two copies from disagreeing.
+
+### D10. Fake data shape (done, 2026-12-19)
+- **Chosen:** 3 customers, one per plan; 6 billing months (June to November 2026),
+  18 invoices; usage 70-140% of the allowance; all invoices paid.
+- **Alternatives:** deliberately planted problems (duplicate charge, late fee,
+  usage spike, overdue invoice).
+- **Why:** planted problems are not MVP. About half the months have overage,
+  which is enough to explain. The `status` column is kept for later.
+
+### D11. Fixed random seed (done, 2026-12-19)
+- **Chosen:** `random.Random(42)`, so the data is identical on every run.
+- **Why:** Day 2 evals check exact answers ("your total was EUR 31.94").
+
+### D12. Generated database kept out of Git (done, 2026-12-19)
+- **Chosen:** `data/billing.db` is in `.gitignore`; `python data/seed.py` rebuilds it.
+- **Why:** it is a generated binary file; the script is the source of truth.
+
+### D13. The model supplies `customer_id`, on purpose, for Day 1 (decided, 2026-12-19)
+- **Chosen:** tools take `customer_id` as a parameter the model fills in, as in
+  the original plan.
+- **Alternatives:** take the logged-in customer from the session, so the model
+  never sees or passes it.
+- **Why:** to see the leak happen, write evals that catch it, fix it on Day 2 and
+  watch the evals pass. Tracked as R1.
+
+### D14. Tools return euros as formatted strings (decided, 2026-12-19)
+- **Chosen:** tool results show money as `"31.94"` with line-item quantities and
+  unit prices; never raw cents.
+- **Why:** models are unreliable at arithmetic and unit conversion.
+
+### D15. The 60-day dispute window is enforced in code (decided, 2026-12-19)
+- **Chosen:** `propose_dispute` checks policy §5.1 and returns an error if the
+  invoice is too old. "Today" is a setting that defaults to the real date and can
+  be fixed for tests.
+- **Alternatives:** leave the check to the model or to the human reviewer.
+- **Why:** rules in code are deterministic; rules left to the model are
+  suggestions. A fixed date keeps evals stable as time passes (R4).
+
+### D16. No duplicate pending disputes (decided, 2026-12-19)
+- **Chosen:** `propose_dispute` rejects a second dispute for an invoice that
+  already has a pending one.
+
+### D17. Tools return errors instead of raising (decided, 2026-12-19)
+- **Chosen:** tools return `{"error": "..."}`, for example for an unknown invoice.
+- **Why:** the model can explain the problem to the customer instead of the chat
+  crashing.
+
+### D18. `DB_PATH` moves to `billing/config.py` (decided, 2026-12-19)
+- **Why:** both `seed.py` and `tools.py` need it; define it once.
+
+### D19. Unit tests for tools with pytest (decided, 2026-12-19)
+- **Chosen:** `pytest` tests for tool behaviour: totals, unknown invoice, dispute
+  too old, duplicate dispute. Adds `pytest` to `requirements.txt`.
+- **Why:** these test our code. Day 2 evals test the model's behaviour; the two
+  are kept separate.
+
+## Risks and open issues
+
+| ID | Risk or issue | Status | Plan |
+|----|---------------|--------|------|
+| R1 | The model chooses `customer_id`, so "show me C002's invoices" can leak another customer's data. | Open, on purpose (D13) | Day 2: take the customer from the session; leak evals. |
+| R2 | Invoice IDs are guessable (`INV-1007` follows `INV-1006`), so `get_invoice_details` can read another customer's invoice (IDOR). | Open | Day 2: check that the invoice belongs to the logged-in customer. |
+| R3 | `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` are not available to our Groq key, although Groq's docs list them as production models. Cause unknown: retired, or restricted for our project. | Worked around (D3) | Optional: check model permissions in the Groq console. |
+| R4 | The dispute window depends on today's date, so which invoices can be disputed changes over time and could break evals. | Decided (D15) | Tools step: fixed "today" for tests. |
+| R5 | A model can answer from its own guess instead of calling a tool or reading the policy. | Open | Day 2: RAG with citations; evals for "correct tool used". |
+| R6 | Rate limits are not modelled. | Deferred | After the MVP, as a practice topic. |
