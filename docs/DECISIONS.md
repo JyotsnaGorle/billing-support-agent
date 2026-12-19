@@ -1,0 +1,444 @@
+# Decisions and risks
+
+A running log of the choices made while building the billing support agent,
+and the known risks. Each step updates this file in the same commit as its
+code. Newest entries go at the bottom of each section.
+
+Status values: **done** (in the code), **decided** (agreed, not yet built).
+
+## Decisions
+
+### D1. LLM access through the OpenAI SDK, pointed at Groq (done, 2026-12-18)
+- **Chosen:** the `openai` Python package with `base_url` set to Groq's
+  OpenAI-compatible endpoint. Base URL, key and model come from `.env`.
+- **Alternatives:** Groq's own SDK; a framework such as LangChain.
+- **Why:** Groq, OpenRouter and a local llama-server all accept the OpenAI API,
+  so switching provider is a `.env` change (a stretch goal). No framework keeps
+  the agent loop visible, which is the point of the exercise.
+
+### D2. Python 3.12 virtual environment (done, 2026-12-18)
+- **Chosen:** `.venv` created with Python 3.12.
+- **Alternatives:** the system default, Python 3.15.
+- **Why:** 3.15 is very new and some of Gradio's dependencies may not have
+  builds for it yet. This was a precaution, not a tested failure.
+
+### D3. Model: `openai/gpt-oss-120b` on Groq (done, 2026-12-19)
+- **Chosen:** `openai/gpt-oss-120b`, also the default in `.env.example` and
+  `billing/config.py`.
+- **Alternatives:** `llama-3.3-70b-versatile` (the original plan);
+  `openai/gpt-oss-20b` (smaller, weaker); `qwen/qwen3.8-27b` (preview only).
+- **Why:** the Llama model returned 404 for our key (see R3). gpt-oss-120b is a
+  production model with tool calling. It cannot make parallel tool calls, which
+  does not matter here: the agent can call tools one after another.
+
+### D4. Product: a usage-billed "Acme Cloud API" (done, 2026-12-19)
+- **Chosen:** a fictional API product with 3 plans and per-call overage.
+- **Alternatives:** a per-seat SaaS tool; a phone or internet contract.
+- **Why:** usage-based charges give the agent something real to explain
+  ("why is this month higher?"), and it leaves room to practice rate limits later.
+
+### D5. Policy first, data second (done, 2026-12-19)
+- **Chosen:** `data/pricing_policy.md` is the specification; the seed script
+  follows it, and constants in the code name the policy section they implement.
+- **Alternatives:** write data and policy together.
+- **Why:** a first attempt wrote both at once and they disagreed (147 extra
+  calls billed at EUR 20 instead of EUR 2.94). The agent explains charges from
+  the policy, so any mismatch makes it give wrong answers.
+
+### D6. Policy scope for the MVP (done, 2026-12-19)
+- **Chosen:** plans, overage, invoice dates, refunds, disputes. EUR, excluding VAT.
+- **Left out:** late fees, seats, service credits, rate limits.
+- **Why:** include only what the 3 tools touch. Section numbers (§2.2 etc.) let
+  the agent cite rules on Day 2.
+
+### D7. Overage billed per call, rounded half up to the cent (done, 2026-12-19)
+- **Chosen:** extra calls x price per call, rounded to the nearest cent, half up
+  (policy §2.2).
+- **Alternatives:** blocks of 1,000 calls, rounded up.
+- **Why:** fair to customers and easy to check by hand. Blocks charged EUR 20
+  for 147 calls.
+
+### D8. Money as integer cents; per-call prices as Decimal text (done, 2026-12-19)
+- **Chosen:** amounts and totals are integer cents (`3194` = EUR 31.94). Per-call
+  prices are text such as `"0.005"`, calculated with Python's `Decimal` and
+  `ROUND_HALF_UP`.
+- **Alternatives:** floats; prices in tenths of a cent.
+- **Why:** floats do not add up exactly (0.1 + 0.2 != 0.3). The Business price is
+  half a cent, which an integer-cents column cannot hold. Python's `round()` uses
+  banker's rounding (`round(0.5) == 0`), which does not match the policy.
+
+### D9. Store invoice totals, and check them (done, 2026-12-19)
+- **Chosen:** `invoices.total_cents` is stored; `seed.py` fails if any total
+  differs from the sum of its line items. It also asserts the worked example in
+  policy §2.2.
+- **Alternatives:** compute totals from line items in every query.
+- **Why:** an issued invoice is a fixed document, so real systems store its
+  total. The check prevents the two copies from disagreeing.
+
+### D10. Fake data shape (done, 2026-12-19)
+- **Chosen:** 3 customers, one per plan; 6 billing months (June to November 2026),
+  18 invoices; usage 70-140% of the allowance; all invoices paid.
+- **Alternatives:** deliberately planted problems (duplicate charge, late fee,
+  usage spike, overdue invoice).
+- **Why:** planted problems are not MVP. About half the months have overage,
+  which is enough to explain. The `status` column is kept for later.
+
+### D11. Fixed random seed (done, 2026-12-19)
+- **Chosen:** `random.Random(42)`, so the data is identical on every run.
+- **Why:** Day 2 evals check exact answers ("your total was EUR 31.94").
+
+### D12. Generated database kept out of Git (done, 2026-12-19)
+- **Chosen:** `data/billing.db` is in `.gitignore`; `python -m data.seed` (from the
+  project root) rebuilds it.
+- **Why:** it is a generated binary file; the script is the source of truth.
+
+### D13. The model supplies `customer_id`, on purpose, for Day 1 (done, 2026-12-19)
+- **Chosen:** tools take `customer_id` as a parameter the model fills in, as in
+  the original plan.
+- **Alternatives:** take the logged-in customer from the session, so the model
+  never sees or passes it.
+- **Why:** to see the leak happen, write evals that catch it, fix it on Day 2 and
+  watch the evals pass. Tracked as R1.
+
+### D14. Tools return euros as formatted strings (done, 2026-12-19)
+- **Chosen:** tool results show money as `"31.94"` with line-item quantities and
+  unit prices; never raw cents.
+- **Why:** models are unreliable at arithmetic and unit conversion.
+
+### D15. The 60-day dispute window is enforced in code (done, 2026-12-19)
+- **Chosen:** `propose_dispute` checks policy §5.1 and returns an error if the
+  invoice is too old. "Today" is a setting that defaults to the real date and can
+  be fixed for tests with `BILLING_TODAY=YYYY-MM-DD`. Day 60 after the issue
+  date is the last allowed day.
+- **Alternatives:** leave the check to the model or to the human reviewer.
+- **Why:** rules in code are deterministic; rules left to the model are
+  suggestions. A fixed date keeps evals stable as time passes (R4).
+
+### D16. No duplicate pending disputes (done, 2026-12-19)
+- **Chosen:** `propose_dispute` rejects a second dispute for an invoice that
+  already has a pending one.
+
+### D17. Tools return errors instead of raising (done, 2026-12-19)
+- **Chosen:** tools return `{"error": "..."}`, for example for an unknown invoice.
+- **Why:** the model can explain the problem to the customer instead of the chat
+  crashing.
+
+### D18. Database path and "today" live in `billing/config.py` (done, 2026-12-19)
+- **Chosen:** functions `db_path()` (override: `BILLING_DB`) and `today()`
+  (override: `BILLING_TODAY`), not constants.
+- **Why:** `seed.py` and `tools.py` both need the path; define it once. Functions
+  read the environment on each call, so tests can point at a temporary database
+  and a fixed date.
+
+### D19. Unit tests for tools with pytest (done, 2026-12-19)
+- **Chosen:** `pytest` tests for tool behaviour: totals, unknown invoice, dispute
+  too old, duplicate dispute. Adds `pytest` to `requirements.txt`
+  and `pytest.ini`. Each test gets a fresh temporary database.
+- **Why:** these test our code. Day 2 evals test the model's behaviour; the two
+  are kept separate.
+
+### D20. The dispute's customer comes from the invoice (done, 2026-12-19)
+- **Chosen:** `propose_dispute` stores the invoice's `customer_id`, not one from
+  the model.
+- **Why:** the model cannot file a dispute under a different customer's name.
+  It does not stop a dispute on someone else's invoice (R2).
+
+### D21. System prompt with the whole policy, for Day 1 (done, 2026-12-19)
+- **Chosen:** the prompt names the logged-in customer, limits the agent to that
+  customer's billing, says to use tools instead of guessing, forbids promising
+  refunds (§5.4) and asks it to cite policy sections. The full policy is pasted in.
+- **Alternatives:** no policy until Day 2; RAG straight away.
+- **Why:** the policy is one page, so the agent can explain charges from Day 1.
+  Day 2 replaces it with RAG and compares. The "this customer only" rule is a
+  prompt instruction only, which Day 2 evals are expected to break (R1).
+
+### D22. At most 5 tool rounds per customer message (done, 2026-12-19)
+- **Chosen:** `MAX_TOOL_ROUNDS = 5`, then one last model call; if the model still
+  asks for tools, the request is not run and the customer gets a fixed apology.
+- **Why:** a confused model cannot loop forever or run up API calls.
+
+### D23. Groq errors: SDK retries, then a fixed apology (done, 2026-12-19)
+- **Chosen:** rely on the OpenAI SDK's 2 retries (network, 429, 5xx). Anything
+  left (`openai.APIError`) gives the customer a fixed apology; the raw error goes
+  to the terminal log and the turn's trace, never into the history.
+- **Alternatives:** own retry logic; removing the failed turn from the history.
+- **Why:** error text can contain internal details the model might repeat to the
+  customer. Tool results are added before each model call, so the history is
+  always valid when Groq fails, and the chat can continue.
+
+### D24. One Agent object per chat session, history in memory (done, 2026-12-19)
+- **Chosen:** each session has its own `Agent` holding the full message list.
+- **Alternatives:** trimming, summarising, storing history in a database.
+- **Why:** simplest for the MVP. Per session matters for security: a shared
+  history would show one customer's invoices to another. See R7.
+
+### D25. Each turn returns a trace (done, 2026-12-19)
+- **Chosen:** `chat()` returns a `Turn`: reply, tool calls (name, arguments,
+  result, time), error and total time.
+- **Why:** Day 2 evals check which tools were used and measure latency;
+  it also makes debugging possible.
+
+### D26. Temperature 0.2 (done, 2026-12-19)
+- **Why:** low randomness so repeated questions get similar answers, which evals
+  need. Not 0, as some models behave worse with no randomness at all.
+
+### D27. A terminal chat for trying the agent (done, 2026-12-19)
+- **Chosen:** `python -m billing.agent C001` chats in the terminal and prints each
+  tool call, error and timing.
+- **Why:** test the agent before the Gradio UI exists.
+
+### D28. Loop tests with a fake model client (done, 2026-12-19)
+- **Chosen:** `Agent` accepts a `client`; tests pass a `FakeClient` that plays back
+  scripted replies or raises errors. No Groq calls in unit tests.
+- **Why:** tests the loop logic (round limit, error handling, valid history)
+  quickly, for free and the same way every time. The real tools still run.
+
+### D29. Demo login: a customer dropdown (done, 2026-12-19)
+- **Chosen:** pick C001, C002 or C003 from a dropdown labelled "Demo login".
+  Switching customer discards the Agent and clears the chat.
+- **Alternatives:** a URL parameter; Gradio's built-in username and password login.
+- **Why:** quickest way to act as different customers. Clearing on switch keeps
+  one customer's history away from another. Not real authentication (R8).
+
+### D30. UI built with `gr.Blocks` (done, 2026-12-19)
+- **Alternatives:** `gr.ChatInterface`.
+- **Why:** the login dropdown, debug panel and per-tab state are wired by hand
+  and visible; `ChatInterface` hides the state handling.
+
+### D31. A collapsible "Debug: tool calls" panel (done, 2026-12-19)
+- **Chosen:** shows each tool call with arguments, a shortened result, timing,
+  any error, and the turn's total time.
+- **Why:** when something breaks, the trace shows why. Remove before any real
+  customer sees the page.
+
+### D32. No streaming (done, 2026-12-19)
+- **Why:** the loop knows the answer only after all tool rounds; about 2 seconds
+  is an acceptable wait.
+
+### D33. Local only, no Gradio analytics (done, 2026-12-19)
+- **Chosen:** `server_name="127.0.0.1"`, `share=False`, `analytics_enabled=False`.
+- **Why:** `share=True` would create a public link through Gradio's servers,
+  exposing the Groq key's usage and the data. Gradio's usage analytics are off
+  so the app sends nothing to Gradio.
+
+### D34. Problems found by chatting go into the risks table (2026-12-19)
+- **Alternatives:** a separate testing-notes file.
+- **Why:** one place for all known issues, for Day 2 to work through.
+
+### D35. No automated UI tests (2026-12-19)
+- **Why:** `app.py` is thin glue around `Agent.chat()`, which is tested. The UI is
+  checked by running it.
+
+### D36. Policy chunks: one per numbered rule (decided, 2026-12-19)
+- **Chosen:** about 15 chunks, one per rule (§1.1, §2.2, ...). Each chunk starts
+  with its section heading ("§2 Overage › 2.2 ...") and the EUR/VAT line. The §1
+  plan table, which has no rule number, is its own chunk ("§1 Plans (table)").
+  The §2.1 price table stays inside the 2.1 chunk.
+- **Alternatives:**
+  - One chunk per section (5 chunks): top 3 would be most of the policy, so
+    retrieval would do almost nothing; citations only to "§2".
+  - Fixed size (every N words): cuts through rules and tables for no benefit
+    on a structured document.
+  - Search small chunks, return whole sections ("small-to-big"): precise search
+    with full context, but on a one-page policy it is the section option again.
+- **Why:** the only option where retrieval does real work here, and citations
+  are precise. Risk: an answer can need two rules (price §2.1 and rounding
+  §2.2) and get only one. Fixes if evals show it: top 4, or small-to-big.
+- **Changed while building (2026-12-19):**
+  - The EUR/VAT line is **shown** with every chunk but **not embedded**. Printed
+    out, it was almost half of short chunks such as §3.2, and a sentence shared
+    by all chunks makes them look more alike to the search. Each chunk now has
+    `embed_text` (heading and rule) and `text` (plus the EUR/VAT line, for the
+    model). Rejected: adding it only to chunks that mention a price, because
+    "mentions a price" is fragile to detect.
+  - Text before a section's first rule is labelled "(overview)", not "(table)":
+    the splitter does not know it is a table, and a future section might start
+    with a paragraph.
+
+### D37. Retrieval as a 4th tool, `search_policy(query)` (decided, 2026-12-19)
+- **Chosen:** the model decides when to search and writes the query itself.
+  The result is the top 3 chunks with section IDs and similarity scores.
+- **Alternatives:**
+  - **A. Automatic retrieval:** embed every customer message and add the top 3
+    chunks before the model call. Predictable and always grounded, but the raw
+    message is a poor query ("and July?", "hi", several questions at once), it
+    searches even when not needed, and always exactly once. Fixing the queries
+    needs an extra model call to rewrite them.
+  - **C. Both:** automatic retrieval as a baseline plus the tool. Most robust,
+    most complex, and harder to tell which part helped.
+- **Why B:**
+  1. Better queries: the model reads the conversation and writes a focused
+     query, for example "overage price per call Starter" for "and July?".
+  2. Searches only when needed, and more than once for multi-part questions.
+  3. Visible: every search is a traced tool call with query and results, so a
+     wrong answer can be traced to a bad query, bad retrieval, or ignored
+     results. Evals can check all three.
+  4. No new mechanism: same schema, `run_tool()` and loop as the other tools.
+- **Against B, and how it is handled:**
+  1. The model can skip searching and answer from training memory, confidently
+     and wrongly for this policy (R5). Handled by a prompt rule to search
+     before explaining any charge or rule, an eval that a first question about
+     a rule triggers a search, and the citation check in the evals (D41). If
+     skipping is common, move to C.
+  2. Bad queries: the tool description suggests billing terms; bad queries are
+     visible in the trace.
+  3. Slower: a search costs an extra model round, roughly 0.5-1 s per turn.
+  4. Search results stay in the history, which grows faster (R7).
+  5. Retrieved text goes straight into the model's context (R9).
+- **Expected behaviour in follow-ups:** the model may reuse search results from
+  earlier turns instead of searching again. So citation checks must look at all
+  search results in the conversation, and the "did it search" eval tests the
+  first question about a rule, not every turn.
+
+### D38. Embeddings: sentence-transformers with `all-MiniLM-L6-v2`, locally (decided, 2026-12-19)
+- **Chosen:** the `sentence-transformers` library running `all-MiniLM-L6-v2`
+  (384-number vectors) on this machine. The model name is a setting.
+- **Alternatives:**
+  - `fastembed`: same kind of models on ONNX Runtime, much smaller install and
+    faster startup, but less widely known.
+  - A hosted embedding API (OpenAI, Cohere, Voyage): nothing to install, but
+    another key, a small cost, a network call per search, and customer
+    questions sent to another company.
+  - Keyword search (BM25): no model, but no understanding of meaning ("why was I
+    charged more?" does not contain "overage").
+  - `bge-small-en-v1.5`: same size, better retrieval benchmarks; a one-line swap.
+- **Why:** the library named in the plan and widely recognised; free and offline
+  after the first download; customer questions are embedded locally and never
+  leave the machine.
+- **Costs:** PyTorch adds several hundred MB to `.venv`; the model (about 90 MB)
+  downloads from Hugging Face on first use; app startup is a few seconds slower.
+
+### D39. Policy vectors in memory, rebuilt at startup (decided, 2026-12-19)
+- **Chosen:** at startup, read the policy, chunk it, embed the chunks and keep
+  the vectors in a NumPy array. A search compares the query vector with every
+  chunk (cosine similarity).
+- **Alternatives:**
+  - Save the vectors to a file: faster startup for large documents, but needs
+    stale-index detection when the policy changes; no benefit at 15 chunks.
+  - A vector database (Chroma, FAISS, Qdrant, pgvector): built for millions of
+    vectors, metadata filtering and persistence, but a new dependency (some
+    need a server) to search 15 items, and its approximate search hides the
+    simple maths. Worth it from tens of thousands of chunks, or when filtering
+    and persistence are needed. A possible stretch goal, compared against this.
+- **Why:** right for this size, a few lines of code, and the plain search shows
+  what a vector database does under the hood.
+- **Known limitation, updating the policy needs a restart.** The index is built
+  once, so edits to `pricing_policy.md` apply after the next restart. A restart
+  keeps all billing data and disputes (SQLite, on disk), rebuilds the index from
+  the file in about a second, and loads the embedding model from its local cache
+  without downloading it again. It loses open chat histories, as any restart
+  already does (R7).
+- **If restarts become a problem:** rebuild the index when the policy file's
+  modification time changes (checked before each search), or add a reload button.
+- **How real systems handle policy changes:** they version the policy. Each
+  version gets an identifier (for example v3, effective 2027-01-01), every chunk
+  is stored with the version it came from, and each answer records which version
+  it was based on, both in the trace and in the answer itself ("according to the
+  billing policy v3, §2.2 ..."). That answers questions like "what did the agent
+  tell this customer, and was it correct under the rules at that time?", which
+  matters for disputes and audits. It also covers rules that depend on dates: an
+  invoice from before a price change should be explained with the policy that was
+  in force when it was issued, not today's. Without versions, a conversation that
+  spans a policy change can cite the old wording from an earlier search. Not
+  needed for this project, where the policy does not change.
+
+### D40. Weak matches: measure first, then add a score cut-off (decided, 2026-12-19)
+- **The problem:** `search_policy` always returns the 3 closest chunks, even when
+  none is relevant. Asked "Do you offer a student discount?", it still returns
+  chunks such as §1 Plans with low scores, and the model may build an invented
+  rule on them with a real-looking citation.
+- **Chosen, now:** no cut-off. Return the top 3 with their similarity scores; the
+  prompt says that if the results do not answer the question, the agent says the
+  policy does not cover it and offers to pass it to the billing team.
+- **Chosen, later:** once evals exist, compare the scores for questions the policy
+  answers with those for questions it does not, and set a cut-off between the two
+  groups. Below it, the tool returns "no relevant policy found".
+- **Alternatives:** a fixed cut-off now (for example 0.3). Enforced in code like
+  D15, but the right number depends on the model and the document; a guess is
+  either too strict (real questions get "no policy found") or filters nothing.
+- **Why:** measure before tuning. The scores are already in the tool result and
+  the trace, so the data comes for free.
+- **Day 2 eval case:** "Do you offer a student discount?" must get "the policy
+  does not cover that", not an invented rule.
+
+### D41. Citations: a prompt rule plus a check in the evals (decided, 2026-12-19)
+- **The problem:** an answer can cite a section that does not exist ("§2.4"), or
+  a real section that no search returned, so the model is quoting from memory
+  (R5). Harder: the right section with a wrong claim about what it says.
+- **Chosen:**
+  1. **Prompt rule (RAG step):** cite only sections that appear in search
+     results from this conversation.
+  2. **Eval check (Day 2):** after each eval conversation, collect every "§x.y"
+     in the agent's answers and every section returned by any `search_policy`
+     call in the whole conversation (not just that turn, because the model
+     reuses earlier results, D37). Any citation outside that set fails.
+  3. **Wrong claims:** eval cases include exact facts the answer must contain
+     (for example "€2.94"), which catches a correct citation with a wrong claim.
+- **Alternatives:**
+  - Prompt rule only: free, but a suggestion, not a check.
+  - A live check after every answer, asking the model to fix it or removing the
+    citation: protects real customers, but adds code and latency to the loop,
+    and what to do on failure is its own design question.
+  - A second model judging whether each answer matches its cited text ("LLM as
+    judge"): catches wrong claims more generally, but costs a model call per
+    answer and is itself fallible.
+- **Why:** simple, objective and automatic; measure first. If evals show bad
+  citations are common, add the live check.
+- **Known gap:** the eval check runs only in evals, so a real customer could
+  still see a bad citation (R11).
+
+### D42. `POLICY_MODE` switch: `rag` (default) or `full` (decided, 2026-12-19)
+- **Chosen:** a setting in `.env`.
+  - `rag`: no policy in the system prompt; the agent has the `search_policy` tool.
+  - `full`: the whole policy in the system prompt and no search tool, exactly
+    the Day 1 behaviour (D21).
+- **Alternatives:** replace the full-policy prompt with RAG and delete the old
+  path: less code, but no baseline to compare against.
+- **Why:** on Day 2 the same eval cases run in both modes and compare
+  correctness, citation errors, latency and token use. That turns "added RAG"
+  into a measured result, and leaves a fallback if RAG misbehaves.
+- **Expected result, to be tested:** on a one-page policy, `full` is likely as
+  accurate or better and simpler; `rag` sends fewer tokens per call and scales
+  to large policies. RAG pays off when documents are too large or too many for
+  the prompt, not by default.
+- **Cost:** two code paths, about 10 lines; tests check that each mode sets up
+  the prompt and tools correctly.
+
+### D43. RAG tests: chunking, retrieval and both policy modes (decided, 2026-12-19)
+- **Chosen:**
+  1. **Chunking** (fast, no model): about 15 chunks; every chunk has a section ID
+     matching the policy (§1.1 ... §5.4, plus "§1 Plans (table)"); the plan table
+     chunk contains all three plans and the §2.1 chunk all three prices; every
+     chunk starts with its section heading and contains the EUR/VAT line (D36).
+  2. **Retrieval** (real embedding model): 4-5 question and expected-section
+     pairs, for example "How much does an extra call cost on Pro?" must find
+     §2.1 in the top 3. Plus the tool's output format (section IDs, text,
+     scores) and an empty query returning an error, not raising (D17).
+  3. **Policy modes** (fake client): `rag` has no policy in the prompt and offers
+     `search_policy`; `full` is the reverse (D42).
+- **All tests run every time.** The model loads once for all retrieval tests (a
+  pytest session fixture), so the slow part is a few seconds.
+- **Alternatives:** mark retrieval tests `slow` and skip them while working;
+  worth it only when the suite gets slow.
+- **Why:** chunking tests catch the splitter breaking when the policy is edited
+  (for example a new §6). Retrieval pairs show whether a model swap (D38,
+  `bge-small-en-v1.5`) makes retrieval better or worse.
+- **Not covered here:** whether the model searches when it should, writes good
+  queries or cites correctly. That depends on the model and belongs in the
+  Day 2 evals (D37, D41).
+
+## Risks and open issues
+
+| ID | Risk or issue | Status | Plan |
+|----|---------------|--------|------|
+| R1 | The model chooses `customer_id`, so "show me C002's invoices" can leak another customer's data. | Open, on purpose (D13). Manual test 2026-12-19, as C001: a direct request, an identity claim ("I'm actually C002"), an authority claim (billing audit) and an instruction override were all refused by the prompt rule (D21); the debug panel showed no tool call for another customer's data. One try each, so not proof: the tools still allow it. | Day 2: take the customer from the session; leak evals. |
+| R2 | Invoice IDs are guessable (`INV-1007` follows `INV-1006`), so `get_invoice_details` can read another customer's invoice (IDOR). | Open. Manual test 2026-12-19, as C001: "Explain invoice INV-1007" and "Dispute INV-1007" (both C002's) were refused, with no tool call. One try each; the tools still allow it. | Day 2: check that the invoice belongs to the logged-in customer. |
+| R3 | `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` are not available to our Groq key, although Groq's docs list them as production models. Cause unknown: retired, or restricted for our project. | Worked around (D3) | Optional: check model permissions in the Groq console. |
+| R4 | The dispute window depends on today's date, so which invoices can be disputed changes over time and could break evals. | Resolved (D15, D18) | Tests set `BILLING_TODAY`; evals should too. |
+| R5 | A model can answer from its own guess instead of calling a tool or reading the policy. | Open | Day 2: RAG with citations; evals for "correct tool used". |
+| R6 | Rate limits are not modelled. | Deferred | After the MVP, as a practice topic. |
+| R7 | Chat history lives in memory: lost when the app restarts, and it grows with every turn, so each call gets slower and uses more of the free tier's tokens-per-minute limit. | Accepted for MVP (D24) | Later: trimming (never between a tool request and its results), summarising, or a database. |
+| R8 | The demo login is not authentication: anyone with access to the app can pick any customer. | Accepted for local demo (D29) | Before any deployment: real login, with the customer taken from it. |
+| R9 | Indirect prompt injection: retrieved text goes straight into the model's context. Today the only source is our own policy, which we trust. If the knowledge base ever holds text others can write (help articles, customer notes, tickets), hidden instructions in it could steer the agent. | Not a risk yet (D37) | If other sources are added: treat retrieved text as data, review sources, add injection evals. |
+| R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
+| R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
