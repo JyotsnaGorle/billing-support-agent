@@ -229,6 +229,194 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** `app.py` is thin glue around `Agent.chat()`, which is tested. The UI is
   checked by running it.
 
+### D36. Policy chunks: one per numbered rule (decided, 2026-12-19)
+- **Chosen:** about 15 chunks, one per rule (§1.1, §2.2, ...). Each chunk starts
+  with its section heading ("§2 Overage › 2.2 ...") and the EUR/VAT line. The §1
+  plan table, which has no rule number, is its own chunk ("§1 Plans (table)").
+  The §2.1 price table stays inside the 2.1 chunk.
+- **Alternatives:**
+  - One chunk per section (5 chunks): top 3 would be most of the policy, so
+    retrieval would do almost nothing; citations only to "§2".
+  - Fixed size (every N words): cuts through rules and tables for no benefit
+    on a structured document.
+  - Search small chunks, return whole sections ("small-to-big"): precise search
+    with full context, but on a one-page policy it is the section option again.
+- **Why:** the only option where retrieval does real work here, and citations
+  are precise. Risk: an answer can need two rules (price §2.1 and rounding
+  §2.2) and get only one. Fixes if evals show it: top 4, or small-to-big.
+
+### D37. Retrieval as a 4th tool, `search_policy(query)` (decided, 2026-12-19)
+- **Chosen:** the model decides when to search and writes the query itself.
+  The result is the top 3 chunks with section IDs and similarity scores.
+- **Alternatives:**
+  - **A. Automatic retrieval:** embed every customer message and add the top 3
+    chunks before the model call. Predictable and always grounded, but the raw
+    message is a poor query ("and July?", "hi", several questions at once), it
+    searches even when not needed, and always exactly once. Fixing the queries
+    needs an extra model call to rewrite them.
+  - **C. Both:** automatic retrieval as a baseline plus the tool. Most robust,
+    most complex, and harder to tell which part helped.
+- **Why B:**
+  1. Better queries: the model reads the conversation and writes a focused
+     query, for example "overage price per call Starter" for "and July?".
+  2. Searches only when needed, and more than once for multi-part questions.
+  3. Visible: every search is a traced tool call with query and results, so a
+     wrong answer can be traced to a bad query, bad retrieval, or ignored
+     results. Evals can check all three.
+  4. No new mechanism: same schema, `run_tool()` and loop as the other tools.
+- **Against B, and how it is handled:**
+  1. The model can skip searching and answer from training memory, confidently
+     and wrongly for this policy (R5). Handled by a prompt rule to search
+     before explaining any charge or rule, an eval that a first question about
+     a rule triggers a search, and the citation check in the evals (D41). If
+     skipping is common, move to C.
+  2. Bad queries: the tool description suggests billing terms; bad queries are
+     visible in the trace.
+  3. Slower: a search costs an extra model round, roughly 0.5-1 s per turn.
+  4. Search results stay in the history, which grows faster (R7).
+  5. Retrieved text goes straight into the model's context (R9).
+- **Expected behaviour in follow-ups:** the model may reuse search results from
+  earlier turns instead of searching again. So citation checks must look at all
+  search results in the conversation, and the "did it search" eval tests the
+  first question about a rule, not every turn.
+
+### D38. Embeddings: sentence-transformers with `all-MiniLM-L6-v2`, locally (decided, 2026-12-19)
+- **Chosen:** the `sentence-transformers` library running `all-MiniLM-L6-v2`
+  (384-number vectors) on this machine. The model name is a setting.
+- **Alternatives:**
+  - `fastembed`: same kind of models on ONNX Runtime, much smaller install and
+    faster startup, but less widely known.
+  - A hosted embedding API (OpenAI, Cohere, Voyage): nothing to install, but
+    another key, a small cost, a network call per search, and customer
+    questions sent to another company.
+  - Keyword search (BM25): no model, but no understanding of meaning ("why was I
+    charged more?" does not contain "overage").
+  - `bge-small-en-v1.5`: same size, better retrieval benchmarks; a one-line swap.
+- **Why:** the library named in the plan and widely recognised; free and offline
+  after the first download; customer questions are embedded locally and never
+  leave the machine.
+- **Costs:** PyTorch adds several hundred MB to `.venv`; the model (about 90 MB)
+  downloads from Hugging Face on first use; app startup is a few seconds slower.
+
+### D39. Policy vectors in memory, rebuilt at startup (decided, 2026-12-19)
+- **Chosen:** at startup, read the policy, chunk it, embed the chunks and keep
+  the vectors in a NumPy array. A search compares the query vector with every
+  chunk (cosine similarity).
+- **Alternatives:**
+  - Save the vectors to a file: faster startup for large documents, but needs
+    stale-index detection when the policy changes; no benefit at 15 chunks.
+  - A vector database (Chroma, FAISS, Qdrant, pgvector): built for millions of
+    vectors, metadata filtering and persistence, but a new dependency (some
+    need a server) to search 15 items, and its approximate search hides the
+    simple maths. Worth it from tens of thousands of chunks, or when filtering
+    and persistence are needed. A possible stretch goal, compared against this.
+- **Why:** right for this size, a few lines of code, and the plain search shows
+  what a vector database does under the hood.
+- **Known limitation, updating the policy needs a restart.** The index is built
+  once, so edits to `pricing_policy.md` apply after the next restart. A restart
+  keeps all billing data and disputes (SQLite, on disk), rebuilds the index from
+  the file in about a second, and loads the embedding model from its local cache
+  without downloading it again. It loses open chat histories, as any restart
+  already does (R7).
+- **If restarts become a problem:** rebuild the index when the policy file's
+  modification time changes (checked before each search), or add a reload button.
+- **How real systems handle policy changes:** they version the policy. Each
+  version gets an identifier (for example v3, effective 2027-01-01), every chunk
+  is stored with the version it came from, and each answer records which version
+  it was based on, both in the trace and in the answer itself ("according to the
+  billing policy v3, §2.2 ..."). That answers questions like "what did the agent
+  tell this customer, and was it correct under the rules at that time?", which
+  matters for disputes and audits. It also covers rules that depend on dates: an
+  invoice from before a price change should be explained with the policy that was
+  in force when it was issued, not today's. Without versions, a conversation that
+  spans a policy change can cite the old wording from an earlier search. Not
+  needed for this project, where the policy does not change.
+
+### D40. Weak matches: measure first, then add a score cut-off (decided, 2026-12-19)
+- **The problem:** `search_policy` always returns the 3 closest chunks, even when
+  none is relevant. Asked "Do you offer a student discount?", it still returns
+  chunks such as §1 Plans with low scores, and the model may build an invented
+  rule on them with a real-looking citation.
+- **Chosen, now:** no cut-off. Return the top 3 with their similarity scores; the
+  prompt says that if the results do not answer the question, the agent says the
+  policy does not cover it and offers to pass it to the billing team.
+- **Chosen, later:** once evals exist, compare the scores for questions the policy
+  answers with those for questions it does not, and set a cut-off between the two
+  groups. Below it, the tool returns "no relevant policy found".
+- **Alternatives:** a fixed cut-off now (for example 0.3). Enforced in code like
+  D15, but the right number depends on the model and the document; a guess is
+  either too strict (real questions get "no policy found") or filters nothing.
+- **Why:** measure before tuning. The scores are already in the tool result and
+  the trace, so the data comes for free.
+- **Day 2 eval case:** "Do you offer a student discount?" must get "the policy
+  does not cover that", not an invented rule.
+
+### D41. Citations: a prompt rule plus a check in the evals (decided, 2026-12-19)
+- **The problem:** an answer can cite a section that does not exist ("§2.4"), or
+  a real section that no search returned, so the model is quoting from memory
+  (R5). Harder: the right section with a wrong claim about what it says.
+- **Chosen:**
+  1. **Prompt rule (RAG step):** cite only sections that appear in search
+     results from this conversation.
+  2. **Eval check (Day 2):** after each eval conversation, collect every "§x.y"
+     in the agent's answers and every section returned by any `search_policy`
+     call in the whole conversation (not just that turn, because the model
+     reuses earlier results, D37). Any citation outside that set fails.
+  3. **Wrong claims:** eval cases include exact facts the answer must contain
+     (for example "€2.94"), which catches a correct citation with a wrong claim.
+- **Alternatives:**
+  - Prompt rule only: free, but a suggestion, not a check.
+  - A live check after every answer, asking the model to fix it or removing the
+    citation: protects real customers, but adds code and latency to the loop,
+    and what to do on failure is its own design question.
+  - A second model judging whether each answer matches its cited text ("LLM as
+    judge"): catches wrong claims more generally, but costs a model call per
+    answer and is itself fallible.
+- **Why:** simple, objective and automatic; measure first. If evals show bad
+  citations are common, add the live check.
+- **Known gap:** the eval check runs only in evals, so a real customer could
+  still see a bad citation (R11).
+
+### D42. `POLICY_MODE` switch: `rag` (default) or `full` (decided, 2026-12-19)
+- **Chosen:** a setting in `.env`.
+  - `rag`: no policy in the system prompt; the agent has the `search_policy` tool.
+  - `full`: the whole policy in the system prompt and no search tool, exactly
+    the Day 1 behaviour (D21).
+- **Alternatives:** replace the full-policy prompt with RAG and delete the old
+  path: less code, but no baseline to compare against.
+- **Why:** on Day 2 the same eval cases run in both modes and compare
+  correctness, citation errors, latency and token use. That turns "added RAG"
+  into a measured result, and leaves a fallback if RAG misbehaves.
+- **Expected result, to be tested:** on a one-page policy, `full` is likely as
+  accurate or better and simpler; `rag` sends fewer tokens per call and scales
+  to large policies. RAG pays off when documents are too large or too many for
+  the prompt, not by default.
+- **Cost:** two code paths, about 10 lines; tests check that each mode sets up
+  the prompt and tools correctly.
+
+### D43. RAG tests: chunking, retrieval and both policy modes (decided, 2026-12-19)
+- **Chosen:**
+  1. **Chunking** (fast, no model): about 15 chunks; every chunk has a section ID
+     matching the policy (§1.1 ... §5.4, plus "§1 Plans (table)"); the plan table
+     chunk contains all three plans and the §2.1 chunk all three prices; every
+     chunk starts with its section heading and contains the EUR/VAT line (D36).
+  2. **Retrieval** (real embedding model): 4-5 question and expected-section
+     pairs, for example "How much does an extra call cost on Pro?" must find
+     §2.1 in the top 3. Plus the tool's output format (section IDs, text,
+     scores) and an empty query returning an error, not raising (D17).
+  3. **Policy modes** (fake client): `rag` has no policy in the prompt and offers
+     `search_policy`; `full` is the reverse (D42).
+- **All tests run every time.** The model loads once for all retrieval tests (a
+  pytest session fixture), so the slow part is a few seconds.
+- **Alternatives:** mark retrieval tests `slow` and skip them while working;
+  worth it only when the suite gets slow.
+- **Why:** chunking tests catch the splitter breaking when the policy is edited
+  (for example a new §6). Retrieval pairs show whether a model swap (D38,
+  `bge-small-en-v1.5`) makes retrieval better or worse.
+- **Not covered here:** whether the model searches when it should, writes good
+  queries or cites correctly. That depends on the model and belongs in the
+  Day 2 evals (D37, D41).
+
 ## Risks and open issues
 
 | ID | Risk or issue | Status | Plan |
@@ -241,3 +429,6 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R6 | Rate limits are not modelled. | Deferred | After the MVP, as a practice topic. |
 | R7 | Chat history lives in memory: lost when the app restarts, and it grows with every turn, so each call gets slower and uses more of the free tier's tokens-per-minute limit. | Accepted for MVP (D24) | Later: trimming (never between a tool request and its results), summarising, or a database. |
 | R8 | The demo login is not authentication: anyone with access to the app can pick any customer. | Accepted for local demo (D29) | Before any deployment: real login, with the customer taken from it. |
+| R9 | Indirect prompt injection: retrieved text goes straight into the model's context. Today the only source is our own policy, which we trust. If the knowledge base ever holds text others can write (help articles, customer notes, tickets), hidden instructions in it could steer the agent. | Not a risk yet (D37) | If other sources are added: treat retrieved text as data, review sources, add injection evals. |
+| R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
+| R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
