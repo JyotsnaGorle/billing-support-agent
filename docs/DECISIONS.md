@@ -244,6 +244,16 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** the only option where retrieval does real work here, and citations
   are precise. Risk: an answer can need two rules (price §2.1 and rounding
   §2.2) and get only one. Fixes if evals show it: top 4, or small-to-big.
+- **Changed while building (2026-12-19):**
+  - The EUR/VAT line is **shown** with every chunk but **not embedded**. Printed
+    out, it was almost half of short chunks such as §3.2, and a sentence shared
+    by all chunks makes them look more alike to the search. Each chunk now has
+    `embed_text` (heading and rule) and `text` (plus the EUR/VAT line, for the
+    model). Rejected: adding it only to chunks that mention a price, because
+    "mentions a price" is fragile to detect.
+  - Text before a section's first rule is labelled "(overview)", not "(table)":
+    the splitter does not know it is a table, and a future section might start
+    with a paragraph.
 
 ### D37. Retrieval as a 4th tool, `search_policy(query)` (decided, 2026-12-19)
 - **Chosen:** the model decides when to search and writes the query itself.
