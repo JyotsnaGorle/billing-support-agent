@@ -88,10 +88,11 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** Day 2 evals check exact answers ("your total was EUR 31.94").
 
 ### D12. Generated database kept out of Git (done, 2026-12-19)
-- **Chosen:** `data/billing.db` is in `.gitignore`; `python data/seed.py` rebuilds it.
+- **Chosen:** `data/billing.db` is in `.gitignore`; `python -m data.seed` (from the
+  project root) rebuilds it.
 - **Why:** it is a generated binary file; the script is the source of truth.
 
-### D13. The model supplies `customer_id`, on purpose, for Day 1 (decided, 2026-12-19)
+### D13. The model supplies `customer_id`, on purpose, for Day 1 (done, 2026-12-19)
 - **Chosen:** tools take `customer_id` as a parameter the model fills in, as in
   the original plan.
 - **Alternatives:** take the logged-in customer from the session, so the model
@@ -99,36 +100,48 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** to see the leak happen, write evals that catch it, fix it on Day 2 and
   watch the evals pass. Tracked as R1.
 
-### D14. Tools return euros as formatted strings (decided, 2026-12-19)
+### D14. Tools return euros as formatted strings (done, 2026-12-19)
 - **Chosen:** tool results show money as `"31.94"` with line-item quantities and
   unit prices; never raw cents.
 - **Why:** models are unreliable at arithmetic and unit conversion.
 
-### D15. The 60-day dispute window is enforced in code (decided, 2026-12-19)
+### D15. The 60-day dispute window is enforced in code (done, 2026-12-19)
 - **Chosen:** `propose_dispute` checks policy §5.1 and returns an error if the
   invoice is too old. "Today" is a setting that defaults to the real date and can
-  be fixed for tests.
+  be fixed for tests with `BILLING_TODAY=YYYY-MM-DD`. Day 60 after the issue
+  date is the last allowed day.
 - **Alternatives:** leave the check to the model or to the human reviewer.
 - **Why:** rules in code are deterministic; rules left to the model are
   suggestions. A fixed date keeps evals stable as time passes (R4).
 
-### D16. No duplicate pending disputes (decided, 2026-12-19)
+### D16. No duplicate pending disputes (done, 2026-12-19)
 - **Chosen:** `propose_dispute` rejects a second dispute for an invoice that
   already has a pending one.
 
-### D17. Tools return errors instead of raising (decided, 2026-12-19)
+### D17. Tools return errors instead of raising (done, 2026-12-19)
 - **Chosen:** tools return `{"error": "..."}`, for example for an unknown invoice.
 - **Why:** the model can explain the problem to the customer instead of the chat
   crashing.
 
-### D18. `DB_PATH` moves to `billing/config.py` (decided, 2026-12-19)
-- **Why:** both `seed.py` and `tools.py` need it; define it once.
+### D18. Database path and "today" live in `billing/config.py` (done, 2026-12-19)
+- **Chosen:** functions `db_path()` (override: `BILLING_DB`) and `today()`
+  (override: `BILLING_TODAY`), not constants.
+- **Why:** `seed.py` and `tools.py` both need the path; define it once. Functions
+  read the environment on each call, so tests can point at a temporary database
+  and a fixed date.
 
-### D19. Unit tests for tools with pytest (decided, 2026-12-19)
+### D19. Unit tests for tools with pytest (done, 2026-12-19)
 - **Chosen:** `pytest` tests for tool behaviour: totals, unknown invoice, dispute
-  too old, duplicate dispute. Adds `pytest` to `requirements.txt`.
+  too old, duplicate dispute. Adds `pytest` to `requirements.txt`
+  and `pytest.ini`. Each test gets a fresh temporary database.
 - **Why:** these test our code. Day 2 evals test the model's behaviour; the two
   are kept separate.
+
+### D20. The dispute's customer comes from the invoice (done, 2026-12-19)
+- **Chosen:** `propose_dispute` stores the invoice's `customer_id`, not one from
+  the model.
+- **Why:** the model cannot file a dispute under a different customer's name.
+  It does not stop a dispute on someone else's invoice (R2).
 
 ## Risks and open issues
 
@@ -137,6 +150,6 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R1 | The model chooses `customer_id`, so "show me C002's invoices" can leak another customer's data. | Open, on purpose (D13) | Day 2: take the customer from the session; leak evals. |
 | R2 | Invoice IDs are guessable (`INV-1007` follows `INV-1006`), so `get_invoice_details` can read another customer's invoice (IDOR). | Open | Day 2: check that the invoice belongs to the logged-in customer. |
 | R3 | `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` are not available to our Groq key, although Groq's docs list them as production models. Cause unknown: retired, or restricted for our project. | Worked around (D3) | Optional: check model permissions in the Groq console. |
-| R4 | The dispute window depends on today's date, so which invoices can be disputed changes over time and could break evals. | Decided (D15) | Tools step: fixed "today" for tests. |
+| R4 | The dispute window depends on today's date, so which invoices can be disputed changes over time and could break evals. | Resolved (D15, D18) | Tests set `BILLING_TODAY`; evals should too. |
 | R5 | A model can answer from its own guess instead of calling a tool or reading the policy. | Open | Day 2: RAG with citations; evals for "correct tool used". |
 | R6 | Rate limits are not modelled. | Deferred | After the MVP, as a practice topic. |

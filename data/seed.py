@@ -1,6 +1,6 @@
 """Build data/billing.db: fake customers and invoices that follow pricing_policy.md.
 
-Run:  .venv/bin/python data/seed.py
+Run from the project root:  .venv/bin/python -m data.seed
 Deletes and rebuilds the database each time. A fixed random seed means the
 data is identical on every run, so evals can check exact numbers.
 
@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent / "billing.db"
+from billing.config import db_path
 
 # Policy §1 (fee, included calls) and §2.1 (price per extra call).
 PLANS = {
@@ -118,13 +118,15 @@ def check_totals(con: sqlite3.Connection) -> None:
         raise RuntimeError(f"Invoice totals do not match line items: {mismatches}")
 
 
-def seed() -> None:
+def seed(path: Path | None = None) -> Path:
+    """Build the database at path (default: config.db_path()) and return the path."""
+    path = path or db_path()
     # The worked example in policy §2.2 must hold, or code and policy disagree.
     assert overage_cents(147, "0.005") == 74
 
     rng = random.Random(42)  # fixed seed: same data on every run
-    DB_PATH.unlink(missing_ok=True)
-    con = sqlite3.connect(DB_PATH)
+    path.unlink(missing_ok=True)
+    con = sqlite3.connect(path)
     con.executescript(SCHEMA)
     con.executemany("INSERT INTO customers VALUES (?, ?, ?, ?)", CUSTOMERS)
 
@@ -157,8 +159,8 @@ def seed() -> None:
     check_totals(con)
     con.commit()
     con.close()
+    return path
 
 
 if __name__ == "__main__":
-    seed()
-    print(f"Created {DB_PATH}")
+    print(f"Created {seed()}")

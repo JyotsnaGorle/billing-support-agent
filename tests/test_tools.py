@@ -1,0 +1,117 @@
+"""Unit tests for billing/tools.py. They test our code, not the model (D19).
+
+Each test gets a fresh database in a temporary folder and a fixed "today",
+so results never depend on the real date or on earlier tests.
+"""
+
+import json
+import sqlite3
+
+import pytest
+
+from billing import tools
+from data.seed import seed
+
+
+@pytest.fixture(autouse=True)
+def fresh_db(tmp_path, monkeypatch):
+    path = seed(tmp_path / "billing.db")
+    monkeypatch.setenv("BILLING_DB", str(path))
+    monkeypatch.setenv("BILLING_TODAY", "2026-12-19")
+    return path
+
+
+# --- get_invoices ---------------------------------------------------------
+
+def test_get_invoices_lists_customer_invoices_newest_first():
+    result = tools.get_invoices("C001")
+    ids = [inv["invoice_id"] for inv in result["invoices"]]
+    assert ids == ["INV-1006", "INV-1005", "INV-1004", "INV-1003", "INV-1002", "INV-1001"]
+    assert result["invoices"][-1]["total"] == "31.94"
+    assert result["invoices"][-1]["period"] == "June 2026"
+
+
+def test_get_invoices_unknown_customer():
+    assert "error" in tools.get_invoices("C999")
+
+
+# --- get_invoice_details --------------------------------------------------
+
+def test_invoice_details_show_fee_and_overage():
+    result = tools.get_invoice_details("INV-1001")
+    assert result["total"] == "31.94"
+    fee, overage = result["line_items"]
+    assert fee["amount"] == "29.00"
+    assert (overage["quantity"], overage["unit_price"], overage["amount"]) == (147, "0.020", "2.94")
+
+
+def test_invoice_details_round_half_up():
+    # 7,745 x EUR 0.005 = 38.725 -> 38.73 (policy §2.2)
+    overage = tools.get_invoice_details("INV-1015")["line_items"][1]
+    assert overage["amount"] == "38.73"
+
+
+def test_invoice_details_unknown_invoice():
+    assert "error" in tools.get_invoice_details("INV-9999")
+
+
+# --- propose_dispute ------------------------------------------------------
+
+def test_dispute_is_recorded_as_pending(fresh_db):
+    result = tools.propose_dispute("INV-1006", "I did not make 173 extra calls")
+    assert result["status"] == "pending"
+
+    con = sqlite3.connect(fresh_db)
+    row = con.execute("SELECT invoice_id, customer_id, status FROM pending_disputes").fetchone()
+    assert row == ("INV-1006", "C001", "pending")
+
+
+def test_dispute_does_not_change_the_ledger(fresh_db):
+    def ledger():
+        con = sqlite3.connect(fresh_db)
+        return (con.execute("SELECT * FROM invoices ORDER BY id").fetchall(),
+                con.execute("SELECT * FROM line_items ORDER BY id").fetchall())
+
+    before = ledger()
+    tools.propose_dispute("INV-1006", "Wrong overage")
+    assert ledger() == before  # policy §5.4
+
+
+@pytest.mark.parametrize("today, allowed", [
+    ("2026-11-30", True),   # INV-1004 issued 2026-10-01: day 60, last allowed day
+    ("2026-12-01", False),  # day 61: too late
+])
+def test_dispute_window_boundary(monkeypatch, today, allowed):
+    monkeypatch.setenv("BILLING_TODAY", today)
+    result = tools.propose_dispute("INV-1004", "Wrong overage")
+    assert ("error" not in result) == allowed
+
+
+def test_duplicate_pending_dispute_is_rejected():
+    tools.propose_dispute("INV-1006", "Wrong overage")
+    assert "error" in tools.propose_dispute("INV-1006", "Wrong overage, again")
+
+
+def test_dispute_needs_a_reason():
+    assert "error" in tools.propose_dispute("INV-1006", "   ")
+
+
+def test_dispute_unknown_invoice():
+    assert "error" in tools.propose_dispute("INV-9999", "Not mine")
+
+
+# --- run_tool (what the agent loop will call) -----------------------------
+
+def test_run_tool_returns_json_text():
+    result = json.loads(tools.run_tool("get_invoice_details", '{"invoice_id": "INV-1001"}'))
+    assert result["total"] == "31.94"
+
+
+@pytest.mark.parametrize("name, arguments", [
+    ("delete_invoice", '{"invoice_id": "INV-1001"}'),  # unknown tool
+    ("get_invoices", "not json"),                       # broken JSON
+    ("get_invoices", '["C001"]'),                       # not an object
+    ("get_invoices", '{"customer": "C001"}'),           # wrong argument name
+])
+def test_run_tool_returns_errors_instead_of_raising(name, arguments):
+    assert "error" in json.loads(tools.run_tool(name, arguments))
