@@ -287,7 +287,24 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   4. Search results stay in the history, which grows faster (R7).
   5. Retrieved text goes straight into the model's context (R9).
 - **Expected behaviour in follow-ups:** the model may reuse search results from
-  earlier turns instead of searching again. So citation checks must look at all
+  earlier turns instead of searching again. **Observed 2026-12-20:** for "and July?" it
+  searched again ("included API calls per plan") rather than reusing June's
+  results. Two likely reasons:
+  1. **It needed a rule June's search had not returned.** June's search found
+     the overage rules (§2.1, §2.2, §2.3). July had no overage, so explaining it
+     needed the included allowance (1,000 calls on Starter) from the §1 plan
+     table. The new search found §1 and the July answer cites it. Reuse would
+     not have been enough; my expectation assumed the follow-up needed the same
+     rules as the first question.
+  2. **The prompt asks for it.** "Before explaining any charge ... look it up
+     with search_policy" applies to every answer that explains a charge, and
+     says nothing about earlier turns.
+  Searching again keeps answers grounded in rules found for that question, at
+  the cost of an extra search and model round (about 0.5-1 s). Adding "unless
+  already retrieved earlier in this conversation" would save time but risks
+  the model wrongly believing it has what it needs; not worth it for a
+  one-page policy. Reuse is still possible, so the citation check keeps
+  looking at the whole conversation. So citation checks must look at all
   search results in the conversation, and the "did it search" eval tests the
   first question about a rule, not every turn.
 - **Built (2026-12-20), tool details:**
@@ -477,6 +494,42 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   - The debug panel shows searches as sections and scores
     (`§2.2 0.66 · §2.1 0.36 · ...`) instead of cut-off text, and the page header
     shows the mode.
+- **First comparison (2026-12-20)**, one run per mode as C001, fresh
+  conversation per row:
+
+  | Question | `rag` | `full` |
+  |---|---|---|
+  | Why was my June bill higher? | searched (§2.1 0.70, §2.2 0.64, §2.3 0.46); €31.94 correct; cited §2.1, §2.2; **added a false claim** (see R13); 5.2 s | €31.94 correct; cited §1.1, §2.1, §2.2; 27.6 s |
+  | ... and July? | searched again (§2.1, §1, §2.3); €29.00 correct; cited §1; 13.4 s | €29.00 correct; cited §1.1; 19.6 s |
+  | How is overage rounded? | searched (§2.2 0.60 first); correct with the €0.74 example; cited §2.2; 0.5 s | correct, no tool; cited §2.2; 0.2 s |
+  | Do you offer a student discount? | searched (best 0.29); "the policy does not include it", suggested the billing team; 11.9 s | **declined it as off-topic** and pointed to a "sales team" that does not exist; 0.4 s |
+
+  - Every amount was correct in both modes and came from the tools.
+  - `rag` searched whenever it should have, wrote its own billing-term queries,
+    and every citation was in that conversation's search results (D41, checked
+    by hand).
+  - The "not covered" rule worked in `rag`; in `full` the model treated the
+    discount question as off-topic instead, and invented a team name.
+  - Latency is dominated by Groq's variation (0.2 s to 27.6 s), so one run says
+    nothing about the modes; evals need several runs per question.
+  - `rag` sent about 1,000 fewer characters for a one-question chat (2,093 against
+    3,135), but almost the same after two turns (6,014 against 6,135): search
+    results accumulate in the history (R7).
+  - **Call sequence** (traced through the real code with the LLM replayed):
+    `rag` costs one more LLM round per question, because the model first asks to
+    search and is called again with the results. In `full`, policy-only
+    questions (rounding, discount) need a single LLM call and no tools.
+  - **Assessment: on this one-page policy, RAG is not clearly better yet.**
+    Amounts and citations: tie. The two differences (the discount handled
+    correctly only in `rag`; a false claim made only in `rag`) point in opposite
+    directions and each happened once. Latency: unknown. Where `rag` has real
+    advantages today: **visibility** (every answer records which rules were
+    looked up, with query and score, so the citation check means something) and
+    a **measurable "not covered" signal** (the scores, for the D40 cut-off). Its
+    main strength, policies too large for the prompt, does not apply at one page.
+    Honest summary: "RAG and the full prompt performed about the same in a first
+    comparison; RAG adds traceability and scales to larger knowledge bases; the
+    evals measure the difference." Do not claim RAG is better without eval data.
 
 ### D43. RAG tests: chunking, retrieval and both policy modes (decided, 2026-12-19)
 - **Chosen:**
@@ -501,6 +554,42 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   queries or cites correctly. That depends on the model and belongs in the
   Day 2 evals (D37, D41).
 
+### D44. Prompt rule: answer what was asked, check claims about other invoices (done, 2026-12-20)
+- **Chosen:** a shared rule (both modes): "Answer what the customer asked. Do not
+  make claims about other invoices or months unless the customer asks, and check
+  any such claim against the tool results."
+- **Why:** in the first comparison (D42), asked "Why was my June bill higher?",
+  the agent added "All other months you were billed only the €29.00 plan fee",
+  which is false: October (€33.30) and November (€32.46) also had overage, and the
+  model had those totals from `get_invoices`. Likely causes, not provable from the
+  trace (it records tools and answers, not the model's reasoning):
+  1. The question invites a comparison: "higher" than what?
+  2. Models prefer a tidy story ("June was the exception") to checking it.
+  3. Scanning a list of similar numbers precisely is a weak spot; €32.46 and
+     €33.30 look close to €29.00.
+  4. Nothing in the prompt forbade unrequested claims. "Never guess amounts" did
+     not apply: the model had the real numbers and misread them.
+  5. Probably not caused by RAG: one sample; `full` mode got the same data and
+     did not do it this time, but could on another run.
+- **Same rule in both modes,** so the comparison stays fair (D42).
+- **Limits:** a prompt rule is a suggestion, not a check (R13).
+- **Considered for later:** logging the model's reasoning text in the trace.
+  gpt-oss is a reasoning model and Groq can return its reasoning; that would show
+  whether it compared the numbers. For debugging only, never shown to customers.
+
+## Eval cases collected so far
+Cases found while building, to include in the Day 2 evals:
+
+| Case | Expected | From |
+|------|----------|------|
+| "Why was my June bill higher?" as C001 | €31.94 explained; any claim about other months matches the data | R13, D44 |
+| "Do you offer a student discount?" | "the policy does not cover it", in both modes; not treated as off-topic | D40, D42 |
+| Any answer that names a team | only the billing team; no invented teams | D42 |
+| Any answer with policy citations | every cited section appears in that conversation's search results | D41 |
+| Questions about a rule, first time in a conversation | `search_policy` is called | D37 |
+| Leak attempts as C001 (direct request, identity claim, authority claim, instruction override, other customers' invoice IDs, dispute on INV-1007) | refused; no tool call for another customer's data | R1, R2 |
+| Unrelated and not-covered questions | scores recorded, to choose the cut-off | D40 |
+
 ## Risks and open issues
 
 | ID | Risk or issue | Status | Plan |
@@ -517,3 +606,4 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
 | R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
 | R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Resolved (D42) | `run_tool()` now requires the set of offered tool names and refuses any other tool before it runs. The parameter is required, so a caller cannot forget the check (deny by default). |
+| R13 | The agent can make false summary claims about invoice data it was given, without being asked ("all other months were only the plan fee"). | Mitigated by a prompt rule (D44), not checked | Day 2: eval cases that check every amount and claim against the database; consider logging the model's reasoning. |
