@@ -290,7 +290,7 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   search results in the conversation, and the "did it search" eval tests the
   first question about a rule, not every turn.
 
-### D38. Embeddings: sentence-transformers with `all-MiniLM-L6-v2`, locally (decided, 2026-12-19)
+### D38. Embeddings: sentence-transformers with `all-MiniLM-L6-v2`, locally (done, 2026-12-20)
 - **Chosen:** the `sentence-transformers` library running `all-MiniLM-L6-v2`
   (384-number vectors) on this machine. The model name is a setting.
 - **Alternatives:**
@@ -305,10 +305,16 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Why:** the library named in the plan and widely recognised; free and offline
   after the first download; customer questions are embedded locally and never
   leave the machine.
-- **Costs:** PyTorch adds several hundred MB to `.venv`; the model (about 90 MB)
+- **Costs:** PyTorch and its dependencies added about 1 GB to `.venv` (328 MB to 1.3 GB); the model (about 90 MB)
   downloads from Hugging Face on first use; app startup is a few seconds slower.
+- **Added while building (2026-12-20):** the model is pinned to an exact
+  Hugging Face revision (`EMBEDDING_REVISION` in `billing/config.py`, commit
+  `1110a243…`). If the model's owners update it, scores would shift and eval
+  results would stop being comparable. Pinning also means the code runs exactly
+  the files that were tested, not whatever is uploaded later (supply chain).
+  Updating it is a deliberate one-line change.
 
-### D39. Policy vectors in memory, rebuilt at startup (decided, 2026-12-19)
+### D39. Policy vectors in memory, rebuilt at startup (done, 2026-12-20)
 - **Chosen:** at startup, read the policy, chunk it, embed the chunks and keep
   the vectors in a NumPy array. A search compares the query vector with every
   chunk (cosine similarity).
@@ -322,6 +328,14 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
     and persistence are needed. A possible stretch goal, compared against this.
 - **Why:** right for this size, a few lines of code, and the plain search shows
   what a vector database does under the hood.
+- **Added while building (2026-12-20):** the model is loaded and the index built
+  on the first search, then reused, not when `billing/rag.py` is imported.
+  Otherwise everything importing it would pay several seconds for PyTorch,
+  including fast tests and `POLICY_MODE=full`, which never searches. The app
+  triggers the first load at startup (step 4), so no customer waits for it. A
+  lock stops two parallel Gradio requests from loading the model twice.
+  Vectors are normalised to length 1, so cosine similarity is a dot product and
+  scoring all chunks is one matrix multiplication.
 - **Known limitation, updating the policy needs a restart.** The index is built
   once, so edits to `pricing_policy.md` apply after the next restart. A restart
   keeps all billing data and disputes (SQLite, on disk), rebuilds the index from
@@ -360,6 +374,26 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   the trace, so the data comes for free.
 - **Day 2 eval case:** "Do you offer a student discount?" must get "the policy
   does not cover that", not an invented rule.
+- **First measurement (2026-12-20)**, top 3 sections and scores, run once:
+
+  | Question | Top 3 |
+  |---|---|
+  | How much does an extra API call cost on the Pro plan? | §2.1 0.72, §1 0.57, §2.3 0.46 |
+  | How is the overage amount rounded? | §2.2 0.66, §2.1 0.36, §4.1 0.34 |
+  | What does the Business plan cost per month? | §1 0.69, §1.1 0.61, §2.1 0.59 |
+  | When do I have to pay my invoice? | §3.1 0.70, §3.2 0.59, §5.1 0.57 |
+  | Can I get my money back for last month's fee? | §4.2 0.55, §4.1 0.54, §1.2 0.45 |
+  | How long do I have to dispute a charge? | §5.1 0.75, §5.3 0.69, §4.2 0.54 |
+  | Do you offer a student discount? (not covered) | §1.1 0.28, §2.1 0.28, §1 0.27 |
+  | What's the weather tomorrow? (unrelated) | §3.2 0.09, §2.2 0.04, §5.1 0.02 |
+
+  Best scores for questions the policy answers: 0.55-0.75. Not covered: 0.28.
+  Unrelated: 0.09. So far there is a clear gap between 0.28 and 0.55, and a
+  cut-off around 0.4 would separate these questions; it would also drop weak
+  third results such as §4.1 (0.34) for the rounding question. Eight questions
+  are not enough to set it: the evals decide. Also seen: the expected rule is
+  not always first ("When do I have to pay?" ranks §3.1 above §3.2), which
+  supports returning 3 chunks rather than 1.
 
 ### D41. Citations: a prompt rule plus a check in the evals (decided, 2026-12-19)
 - **The problem:** an answer can cite a section that does not exist ("§2.4"), or

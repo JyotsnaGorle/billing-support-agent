@@ -1,19 +1,28 @@
 """Retrieval over the pricing policy (docs/DECISIONS.md, D36-D43).
 
-Step 1: chunking. The policy is split into one chunk per numbered rule (§2.2),
+Chunking: the policy is split into one chunk per numbered rule (§2.2),
 plus a chunk for any text before a section's first rule, such as the §1 plan
 table. Each chunk carries its section heading, so it makes sense on its own.
 
 The policy's preamble line ("All prices are in EUR and exclude VAT.") is added
 to the text shown to the model, but not to the text that is embedded: shared
 by every chunk, it would make them all look more alike to the search.
+
+Search: each chunk's embed_text is turned into a vector by a local embedding
+model, kept in memory (D39). A query is embedded the same way and compared
+with every chunk; the k most similar chunks are returned with their scores.
 """
 
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from billing import config
+
+TOP_K = 3  # chunks returned per search (D37)
 
 SECTION_RE = re.compile(r"^## (\d+)\. (.+)$")  # "## 2. Overage"
 RULE_RE = re.compile(r"^(\d+\.\d+) ")          # "2.2 The overage charge ..."
@@ -75,3 +84,53 @@ def split_policy(markdown: str) -> list[Chunk]:
 def load_policy_chunks(path: Path | None = None) -> list[Chunk]:
     path = path or config.ROOT / "data" / "pricing_policy.md"
     return split_policy(path.read_text())
+
+
+@dataclass
+class SearchResult:
+    chunk: Chunk
+    score: float  # cosine similarity, from -1 to 1: higher is more similar
+
+
+class PolicyIndex:
+    """The policy's chunks and their vectors, held in memory."""
+
+    def __init__(self, chunks: list[Chunk], model):
+        self.chunks = chunks
+        self.model = model
+        # normalize_embeddings=True scales every vector to length 1. For such
+        # vectors, cosine similarity is just the dot product.
+        self.vectors = model.encode([c.embed_text for c in chunks], normalize_embeddings=True)
+
+    def search(self, query: str, k: int = TOP_K) -> list[SearchResult]:
+        query = query.strip()
+        if not query:
+            raise ValueError("Search query is empty.")
+        query_vector = self.model.encode(query, normalize_embeddings=True)
+        scores = self.vectors @ query_vector       # one score per chunk
+        best = np.argsort(scores)[::-1][:k]        # indexes of the k highest scores
+        return [SearchResult(self.chunks[i], float(scores[i])) for i in best]
+
+
+_index: PolicyIndex | None = None
+_index_lock = threading.Lock()  # Gradio handles requests in parallel threads
+
+
+def get_index() -> PolicyIndex:
+    """Load the model and build the index on first use, then reuse it (D39).
+
+    Loading PyTorch and the model takes a few seconds, so it happens only when
+    something actually searches, not when this module is imported.
+    """
+    global _index
+    with _index_lock:
+        if _index is None:
+            from sentence_transformers import SentenceTransformer  # slow import
+
+            model = SentenceTransformer(config.EMBEDDING_MODEL, revision=config.EMBEDDING_REVISION)
+            _index = PolicyIndex(load_policy_chunks(), model)
+    return _index
+
+
+def search(query: str, k: int = TOP_K) -> list[SearchResult]:
+    return get_index().search(query, k)
