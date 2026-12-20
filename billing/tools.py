@@ -5,15 +5,20 @@ pricing policy (D37). The model never touches the database or the index. It
 asks for a tool by name with JSON arguments; run_tool() calls the matching
 function and returns JSON text.
 
-Security note (docs/DECISIONS.md, D13, R1, R2): on Day 1 the model chooses
-customer_id, and invoice IDs are not checked against the logged-in customer.
-Both are deliberate and get fixed on Day 2.
+Guardrails (docs/DECISIONS.md, D45-D47):
+- Whose data: every tool gets a ToolContext from the Agent with the session's
+  customer. The model cannot name a customer: no tool takes a customer_id.
+- Which invoices: invoice lookups match on the invoice ID *and* the session's
+  customer in SQL, so another customer's invoice is "not found".
+- Which access: read tools open the database read-only; only propose_dispute
+  can write, and only to pending_disputes.
 """
 
 import json
 import logging
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -24,10 +29,38 @@ log = logging.getLogger(__name__)
 DISPUTE_WINDOW_DAYS = 60  # Policy §5.1
 
 
-def _connect() -> sqlite3.Connection:
-    con = sqlite3.connect(config.db_path())
+@dataclass(frozen=True)
+class ToolContext:
+    """Set by the app's code for one conversation, never by the model (D45)."""
+    customer_id: str               # the logged-in customer (today: the demo login, R8)
+    allowed_tools: frozenset[str]  # tools offered to the model (R12)
+
+
+def _connect(readonly: bool = True) -> sqlite3.Connection:
+    """Read-only unless a tool must write (D47, least privilege)."""
+    if readonly:
+        con = sqlite3.connect(f"{config.db_path().resolve().as_uri()}?mode=ro", uri=True)
+    else:
+        con = sqlite3.connect(config.db_path())
     con.row_factory = sqlite3.Row  # rows behave like dicts: row["total_cents"]
     return con
+
+
+def _find_invoice(con: sqlite3.Connection, ctx: ToolContext, invoice_id: str, columns: str):
+    """The session customer's invoice, or None. Another customer's invoice is
+    treated exactly like one that does not exist (D46).
+
+    `columns` goes into the SQL text, so it must only ever be a literal from this
+    module. Values from the model (invoice_id) are always passed as ? parameters.
+    """
+    row = con.execute(
+        f"SELECT {columns} FROM invoices WHERE id = ? AND customer_id = ?",
+        (invoice_id, ctx.customer_id),
+    ).fetchone()
+    if row is None and con.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone():
+        # Only for whoever runs the system; the model sees the same "not found".
+        log.warning("Customer %s asked for invoice %s of another customer", ctx.customer_id, invoice_id)
+    return row
 
 
 def _euros(cents: int) -> str:
@@ -40,19 +73,16 @@ def _period_label(period_start: str) -> str:
     return date.fromisoformat(period_start).strftime("%B %Y")
 
 
-def get_invoices(customer_id: str) -> dict:
-    """List a customer's invoices, newest first."""
+def get_invoices(ctx: ToolContext) -> dict:
+    """List the session customer's invoices, newest first."""
     with closing(_connect()) as con:
-        if not con.execute("SELECT 1 FROM customers WHERE id = ?", (customer_id,)).fetchone():
-            return {"error": f"Customer {customer_id} not found."}
         rows = con.execute(
             "SELECT id, period_start, issued_on, due_on, status, total_cents"
             " FROM invoices WHERE customer_id = ? ORDER BY issued_on DESC",
-            (customer_id,),
+            (ctx.customer_id,),
         ).fetchall()
 
     return {
-        "customer_id": customer_id,
         "currency": "EUR",
         "invoices": [
             {
@@ -68,10 +98,10 @@ def get_invoices(customer_id: str) -> dict:
     }
 
 
-def get_invoice_details(invoice_id: str) -> dict:
-    """One invoice with its line items."""
+def get_invoice_details(ctx: ToolContext, invoice_id: str) -> dict:
+    """One of the session customer's invoices, with its line items."""
     with closing(_connect()) as con:
-        inv = con.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+        inv = _find_invoice(con, ctx, invoice_id, "*")
         if inv is None:
             return {"error": f"Invoice {invoice_id} not found."}
         items = con.execute(
@@ -82,7 +112,6 @@ def get_invoice_details(invoice_id: str) -> dict:
 
     return {
         "invoice_id": inv["id"],
-        "customer_id": inv["customer_id"],
         "period": _period_label(inv["period_start"]),
         "period_start": inv["period_start"],
         "period_end": inv["period_end"],
@@ -103,16 +132,16 @@ def get_invoice_details(invoice_id: str) -> dict:
     }
 
 
-def propose_dispute(invoice_id: str, reason: str) -> dict:
-    """Record a dispute for a person to review. Never changes any charge (§5.4)."""
+def propose_dispute(ctx: ToolContext, invoice_id: str, reason: str) -> dict:
+    """Record a dispute for a person to review. Never changes any charge (§5.4).
+    The only tool with a writable connection, and it only inserts into
+    pending_disputes."""
     reason = (reason or "").strip()
     if not reason:
         return {"error": "A dispute needs a reason (policy §5.2)."}
 
-    with closing(_connect()) as con:
-        inv = con.execute(
-            "SELECT customer_id, issued_on FROM invoices WHERE id = ?", (invoice_id,)
-        ).fetchone()
+    with closing(_connect(readonly=False)) as con:
+        inv = _find_invoice(con, ctx, invoice_id, "issued_on")
         if inv is None:
             return {"error": f"Invoice {invoice_id} not found."}
 
@@ -130,11 +159,10 @@ def propose_dispute(invoice_id: str, reason: str) -> dict:
         ).fetchone():
             return {"error": f"Invoice {invoice_id} already has a pending dispute."}
 
-        # customer_id comes from the invoice, not from the model.
         cur = con.execute(
             "INSERT INTO pending_disputes (invoice_id, customer_id, reason, created_at)"
             " VALUES (?, ?, ?, ?)",
-            (invoice_id, inv["customer_id"], reason,
+            (invoice_id, ctx.customer_id, reason,
              datetime.now(timezone.utc).isoformat(timespec="seconds")),
         )
         con.commit()
@@ -150,8 +178,9 @@ def propose_dispute(invoice_id: str, reason: str) -> dict:
     }
 
 
-def search_policy(query: str) -> dict:
-    """The top 3 policy rules for a query, with section and score (D37)."""
+def search_policy(ctx: ToolContext, query: str) -> dict:
+    """The top 3 policy rules for a query, with section and score (D37).
+    Takes ctx like every tool; the policy is the same for all customers."""
     query = (query or "").strip()
     if not query:
         return {"error": "Search query is empty."}
@@ -180,14 +209,12 @@ BILLING_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_invoices",
-            "description": "List a customer's invoices (newest first) with period, dates, status and total in EUR.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "customer_id": {"type": "string", "description": "Customer ID, e.g. C001."},
-                },
-                "required": ["customer_id"],
-            },
+            "description": (
+                "List the logged-in customer's invoices (newest first) with period, dates, "
+                "status and total in EUR."
+            ),
+            # No customer_id: the customer comes from the login session (D45).
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
@@ -256,14 +283,14 @@ TOOLS = {
 }
 
 
-def run_tool(name: str, arguments: str, allowed: set[str]) -> str:
+def run_tool(name: str, arguments: str, ctx: ToolContext) -> str:
     """Run a tool call from the model. Takes and returns JSON text (D17: no exceptions).
 
-    `allowed` is the set of tool names offered to the model in this conversation.
-    It is required, so a caller cannot forget the check: a tool the model was not
-    offered never runs, even if it is registered (R12, deny by default).
+    `ctx` is required: it says whose data the tools may touch (D45) and which
+    tools were offered. A tool the model was not offered never runs, even if it
+    is registered (R12, deny by default).
     """
-    if name not in allowed:
+    if name not in ctx.allowed_tools:
         return json.dumps({"error": f"Tool {name} is not available."})
     fn = TOOLS.get(name)
     if fn is None:
@@ -274,8 +301,10 @@ def run_tool(name: str, arguments: str, allowed: set[str]) -> str:
         return json.dumps({"error": f"Arguments for {name} are not valid JSON."})
     if not isinstance(args, dict):
         return json.dumps({"error": f"Arguments for {name} must be a JSON object."})
+    if "ctx" in args:  # the context comes from our code, never from the model
+        return json.dumps({"error": f"Bad arguments for {name}: unexpected argument 'ctx'"})
     try:
-        result = fn(**args)
-    except TypeError as exc:  # missing or unexpected argument names
+        result = fn(ctx, **args)
+    except TypeError as exc:  # missing or unexpected argument names, e.g. customer_id
         return json.dumps({"error": f"Bad arguments for {name}: {exc}"})
     return json.dumps(result, ensure_ascii=False)

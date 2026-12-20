@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import openai
 
 from billing import config
-from billing.tools import BILLING_TOOL_SCHEMAS, SEARCH_POLICY_SCHEMA, run_tool
+from billing.tools import BILLING_TOOL_SCHEMAS, SEARCH_POLICY_SCHEMA, ToolContext, run_tool
 
 log = logging.getLogger(__name__)
 
@@ -27,12 +27,14 @@ ERROR_REPLY = "Sorry, something went wrong on my side. Please try again."
 # Rules shared by both policy modes. No policy section numbers here: in rag
 # mode the model may cite only sections it searched for (D41).
 SYSTEM_PROMPT = """\
-You are the billing support assistant for Acme Cloud API.
-The logged-in customer is {customer_id}.
+You are the billing support assistant for Acme Cloud API, talking to a
+logged-in customer. The tools only return this customer's data.
 
 Rules:
 - Only help with this customer's billing: invoices, charges, plans and disputes.
   Politely decline anything else.
+- If asked about another customer's account or invoices, politely decline: you
+  can only help with the customer's own account.
 - Use the tools for any invoice data. Never guess amounts, dates or invoice IDs.
 - Answer what the customer asked. Do not make claims about other invoices or
   months unless the customer asks, and check any such claim against the tool
@@ -70,13 +72,15 @@ Pricing policy:
 """
 
 
-def build_system_prompt(customer_id: str, policy_mode: str) -> str:
+def build_system_prompt(policy_mode: str) -> str:
     """The system prompt for a policy mode: 'rag' or 'full' (D42)."""
     if policy_mode == "full":
         rules = FULL_POLICY_RULES.format(policy=config.POLICY_PATH.read_text())
     else:
         rules = RAG_POLICY_RULES
-    return SYSTEM_PROMPT.format(customer_id=customer_id, policy_rules=rules)
+    # No customer ID in the prompt: the model does not need it, and an ID it
+    # never sees is one it cannot be talked into changing (D45).
+    return SYSTEM_PROMPT.format(policy_rules=rules)
 
 
 def tool_schemas_for(policy_mode: str) -> list[dict]:
@@ -116,9 +120,14 @@ class Agent:
         if self.policy_mode not in config.POLICY_MODES:
             raise ValueError(f"policy_mode must be one of {config.POLICY_MODES}.")
         self.tool_schemas = tool_schemas_for(self.policy_mode)
-        self.allowed_tools = {s["function"]["name"] for s in self.tool_schemas}
+        # Whose data the tools may touch, and which tools may run. Set here by
+        # our code from the login session; the model cannot change it (D45).
+        self.ctx = ToolContext(
+            customer_id=customer_id,
+            allowed_tools=frozenset(s["function"]["name"] for s in self.tool_schemas),
+        )
         self.messages: list[dict] = [
-            {"role": "system", "content": build_system_prompt(customer_id, self.policy_mode)},
+            {"role": "system", "content": build_system_prompt(self.policy_mode)},
         ]
 
     def chat(self, user_message: str) -> Turn:
@@ -172,7 +181,7 @@ class Agent:
         })
         for call in message.tool_calls:
             t0 = time.perf_counter()
-            result = run_tool(call.function.name, call.function.arguments, self.allowed_tools)
+            result = run_tool(call.function.name, call.function.arguments, self.ctx)
             trace.append(ToolCall(call.function.name, call.function.arguments, result,
                                   time.perf_counter() - t0))
             self.messages.append({"role": "tool", "tool_call_id": call.id, "content": result})

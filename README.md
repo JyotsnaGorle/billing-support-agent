@@ -18,7 +18,7 @@ is recorded with its alternatives in [docs/DECISIONS.md](docs/DECISIONS.md).
 |------|--------|
 | Fake billing data, 3 tools, agent loop, chat UI | done |
 | RAG over the pricing policy (`search_policy` tool, local embeddings) | done; real comparison of the two policy modes next |
-| Guardrails (customer isolation) | planned |
+| Guardrails (customer isolation, invoice ownership, read-only access) | done |
 | Evals (correctness, tool use, leak attempts, latency) | planned |
 
 ## Example
@@ -26,7 +26,7 @@ is recorded with its alternatives in [docs/DECISIONS.md](docs/DECISIONS.md).
 Logged in as customer C001, asking *"Why was my June bill higher?"*:
 
 ```
-[tool] get_invoices({"customer_id":"C001"})                1 ms
+[tool] get_invoices({})                                   1 ms
 [tool] get_invoice_details({"invoice_id":"INV-1001"})      2 ms
 
 agent> Your June 2026 invoice (INV-1001) was higher than the standard €29.00
@@ -43,7 +43,8 @@ nearest cent (policy §2.2): 147 × €0.020 = €2.94. [...]
 (1.8 s)
 ```
 
-(From a real run, shortened and with the table tidied.) The agent found the
+(From a real run before RAG and guardrails, shortened and with the table tidied.
+`get_invoices` then took a customer ID; it is shown with today's arguments.) The agent found the
 invoice itself, took the numbers from the database rather than guessing them,
 and cited the policy rules it used.
 
@@ -100,15 +101,18 @@ and cited the policy rules it used.
 - **Local only.** The app listens on `127.0.0.1`, with no public share link and
   Gradio analytics turned off.
 
-**Known open issues, planned for the guardrails step.** Today the model chooses
-which `customer_id` to pass to the tools, and invoice IDs are not checked against
-the logged-in customer. Only a system-prompt instruction stops a customer from
-asking for someone else's invoices. In manual tests it refused every attempt
-(direct requests, claiming to be another customer, claiming to be staff,
-"ignore your instructions", other customers' invoice IDs), but a prompt
-instruction is not a guarantee. The guardrails step takes the customer from the
-login session and checks invoice ownership in code, and the evals turn these
-attacks into repeatable tests. Details: R1 and R2 in
+- **The model cannot choose whose data it sees.** No tool takes a customer ID:
+  the customer comes from the login session and is added to every query by our
+  code. The model never sees the ID.
+- **Invoice ownership is part of the SQL query.** Another customer's invoice is
+  "not found", exactly like one that does not exist, so valid IDs cannot be
+  probed. Attempts are logged.
+- **Read tools use a read-only database connection;** only dispute recording
+  can write, and only to the pending-disputes table.
+
+Security lives in code, not in the prompt: the prompt still asks the agent to
+decline politely, but a model that has been talked into leaking data gets
+nothing from the tools (tested). Details: D45-D48 in
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
 The demo login is a dropdown, not authentication, so the app is for local use
@@ -185,12 +189,9 @@ It is updated in the same commit as the code it describes.
 
 ## Roadmap
 
-1. **RAG comparison:** run the same questions with `POLICY_MODE=rag` and `full`
-   and compare answers, citations and latency.
-2. **Guardrails:** take the customer from the session, check invoice ownership,
-   refuse off-topic and cross-customer requests.
-3. **Evals:** 15-20 test conversations checking answers, tool use, citations and
-   leak attempts, with a pass rate and latency report.
+1. **Evals:** 15-20 test conversations checking answers, tool use, citations and
+   leak attempts, run in both policy modes (`rag` and `full`), with pass rates
+   and latency.
 
 Later: rate limits for the fictional API, provider switching through config,
 tracing with Langfuse, a voice front end, and a deployed demo with real login.
