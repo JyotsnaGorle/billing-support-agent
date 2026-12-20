@@ -255,7 +255,7 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
     the splitter does not know it is a table, and a future section might start
     with a paragraph.
 
-### D37. Retrieval as a 4th tool, `search_policy(query)` (decided, 2026-12-19)
+### D37. Retrieval as a 4th tool, `search_policy(query)` (done, 2026-12-20)
 - **Chosen:** the model decides when to search and writes the query itself.
   The result is the top 3 chunks with section IDs and similarity scores.
 - **Alternatives:**
@@ -289,6 +289,22 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   earlier turns instead of searching again. So citation checks must look at all
   search results in the conversation, and the "did it search" eval tests the
   first question about a rule, not every turn.
+- **Built (2026-12-20), tool details:**
+  - **Description:** says what the tool does and how to write a query ("billing
+    terms, not the customer's words"). When the agent must search and how to cite
+    results are rules for the system prompt (step 4), so each rule lives in one
+    place and the two cannot contradict each other.
+  - **Result:** `{"query", "results": [{"section", "score", "text"}]}`. `text` is the
+    shown version with the EUR/VAT line (D36); scores are rounded to 2 decimals;
+    the query is echoed so the trace and history show what was searched.
+  - **No `k` parameter:** always 3. Every option the model controls is one it can
+    misuse.
+  - **Errors (D17):** an empty query, or the model failing to download or load,
+    returns an error instead of raising; the real load error goes to the log.
+  - **Wiring:** registered in `run_tool()`, but its schema is kept separate
+    (`SEARCH_POLICY_SCHEMA`) and not yet offered to the model; `POLICY_MODE` in
+    step 4 decides that. Until then `run_tool()` would run it if the model named
+    it without being offered it (R12).
 
 ### D38. Embeddings: sentence-transformers with `all-MiniLM-L6-v2`, locally (done, 2026-12-20)
 - **Chosen:** the `sentence-transformers` library running `all-MiniLM-L6-v2`
@@ -476,3 +492,4 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R9 | Indirect prompt injection: retrieved text goes straight into the model's context. Today the only source is our own policy, which we trust. If the knowledge base ever holds text others can write (help articles, customer notes, tickets), hidden instructions in it could steer the agent. | Not a risk yet (D37) | If other sources are added: treat retrieved text as data, review sources, add injection evals. |
 | R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
 | R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
+| R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Open | Step 4: `run_tool()` accepts only the tools offered in that conversation. |

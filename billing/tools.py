@@ -1,7 +1,9 @@
-"""The three tools the agent can call, their JSON schemas, and a dispatcher.
+"""The tools the agent can call, their JSON schemas, and a dispatcher.
 
-The model never touches the database. It asks for a tool by name with JSON
-arguments; run_tool() calls the matching function and returns JSON text.
+Three billing tools read and write the database; search_policy searches the
+pricing policy (D37). The model never touches the database or the index. It
+asks for a tool by name with JSON arguments; run_tool() calls the matching
+function and returns JSON text.
 
 Security note (docs/DECISIONS.md, D13, R1, R2): on Day 1 the model chooses
 customer_id, and invoice IDs are not checked against the logged-in customer.
@@ -9,12 +11,15 @@ Both are deliberate and get fixed on Day 2.
 """
 
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from billing import config
+from billing import config, rag
+
+log = logging.getLogger(__name__)
 
 DISPUTE_WINDOW_DAYS = 60  # Policy §5.1
 
@@ -145,6 +150,29 @@ def propose_dispute(invoice_id: str, reason: str) -> dict:
     }
 
 
+def search_policy(query: str) -> dict:
+    """The top 3 policy rules for a query, with section and score (D37)."""
+    query = (query or "").strip()
+    if not query:
+        return {"error": "Search query is empty."}
+    try:
+        results = rag.search(query)
+    except Exception as exc:  # e.g. the model cannot be downloaded or loaded
+        log.warning("Policy search failed: %r", exc)
+        return {"error": "Policy search is unavailable right now."}
+    return {
+        "query": query,
+        "results": [
+            {
+                "section": r.chunk.section,
+                "score": round(r.score, 2),
+                "text": r.chunk.text,  # shown text: includes the EUR/VAT line (D36)
+            }
+            for r in results
+        ],
+    }
+
+
 # What the model sees. The descriptions matter: they are how the model decides
 # which tool to call and with what arguments.
 TOOL_SCHEMAS = [
@@ -197,10 +225,34 @@ TOOL_SCHEMAS = [
     },
 ]
 
+# Offered only when POLICY_MODE=rag (D42). Kept separate so step 4 can choose.
+# Says what the tool does and how to query it; when to use it and how to cite
+# results are rules for the system prompt, kept in one place there.
+SEARCH_POLICY_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "search_policy",
+        "description": (
+            "Search the Acme Cloud API pricing and billing policy. Returns the 3 most "
+            "relevant rules with their section numbers (for example §2.2) and a relevance "
+            "score. Write the query in billing terms, such as \"overage price per call Pro "
+            "plan\" or \"dispute deadline\", rather than repeating the customer's words."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look up, in billing terms."},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
 TOOLS = {
     "get_invoices": get_invoices,
     "get_invoice_details": get_invoice_details,
     "propose_dispute": propose_dispute,
+    "search_policy": search_policy,
 }
 
 

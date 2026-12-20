@@ -106,3 +106,28 @@ def test_run_tool_returns_json_text():
 ])
 def test_run_tool_returns_errors_instead_of_raising(name, arguments):
     assert "error" in json.loads(tools.run_tool(name, arguments))
+
+
+# --- search_policy (uses the real embedding model) ------------------------
+
+def test_search_policy_returns_sections_scores_and_shown_text():
+    result = json.loads(tools.run_tool("search_policy", '{"query": "overage rounding"}'))
+    assert result["query"] == "overage rounding"
+    assert len(result["results"]) == 3
+    top = result["results"][0]
+    assert top["section"] == "§2.2"
+    assert top["score"] == round(top["score"], 2)
+    assert top["text"].endswith("All prices are in EUR and exclude VAT.")
+
+
+def test_search_policy_empty_query_is_an_error():
+    assert "error" in json.loads(tools.run_tool("search_policy", '{"query": "  "}'))
+
+
+def test_search_policy_unavailable_is_an_error(monkeypatch):
+    def model_cannot_load(query):
+        raise OSError("no internet")
+
+    monkeypatch.setattr(tools.rag, "search", model_cannot_load)
+    result = json.loads(tools.run_tool("search_policy", '{"query": "overage"}'))
+    assert result == {"error": "Policy search is unavailable right now."}
