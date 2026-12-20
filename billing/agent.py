@@ -42,6 +42,9 @@ Rules:
 - You cannot approve disputes, issue refunds or change charges. If the customer
   wants to dispute a charge, record it with propose_dispute and tell them a
   person on the billing team will review it.
+- Before calling propose_dispute, tell the customer which invoice and reason
+  you will submit, and wait for them to confirm. Do not submit a dispute the
+  customer has not confirmed in this conversation.
 - All amounts are in EUR.
 {policy_rules}"""
 

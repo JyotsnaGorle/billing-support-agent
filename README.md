@@ -193,5 +193,6 @@ It is updated in the same commit as the code it describes.
    leak attempts, run in both policy modes (`rag` and `full`), with pass rates
    and latency.
 
-Later: rate limits for the fictional API, provider switching through config,
+Later: skills (procedures such as explaining an invoice or handling a dispute,
+loaded only when needed; see D50), rate limits for the fictional API, provider switching through config,
 tracing with Langfuse, a voice front end, and a deployed demo with real login.
