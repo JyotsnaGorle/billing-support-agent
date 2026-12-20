@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import openai
 
 from billing import config
-from billing.tools import TOOL_SCHEMAS, run_tool
+from billing.tools import BILLING_TOOL_SCHEMAS, SEARCH_POLICY_SCHEMA, run_tool
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +24,8 @@ TEMPERATURE = 0.2     # low, so the same question gets similar answers (D26)
 LIMIT_REPLY = "Sorry, I couldn't complete that request. Could you ask in a simpler way?"
 ERROR_REPLY = "Sorry, something went wrong on my side. Please try again."
 
+# Rules shared by both policy modes. No policy section numbers here: in rag
+# mode the model may cite only sections it searched for (D41).
 SYSTEM_PROMPT = """\
 You are the billing support assistant for Acme Cloud API.
 The logged-in customer is {customer_id}.
@@ -32,23 +34,53 @@ Rules:
 - Only help with this customer's billing: invoices, charges, plans and disputes.
   Politely decline anything else.
 - Use the tools for any invoice data. Never guess amounts, dates or invoice IDs.
+- You cannot approve disputes, issue refunds or change charges. If the customer
+  wants to dispute a charge, record it with propose_dispute and tell them a
+  person on the billing team will review it.
+- All amounts are in EUR.
+{policy_rules}"""
+
+# The "not covered" rule is in both modes, so the modes differ only in how the
+# model gets the policy (D42). "Suggest contacting", not "pass it to": the agent
+# has no tool to hand anything over.
+NOT_COVERED_RULE = """\
+- If the policy does not answer the question, say so and suggest contacting the
+  billing team. Do not guess."""
+
+RAG_POLICY_RULES = f"""\
+- Before explaining any charge, price, fee, refund or dispute rule, look it up
+  with search_policy. Do not answer from memory: Acme's rules differ from other
+  companies'.
+- Cite only sections returned by search_policy in this conversation, for
+  example (policy §2.2).
+{NOT_COVERED_RULE}
+"""
+
+FULL_POLICY_RULES = f"""\
 - Explain charges with the pricing policy below and name the section you used,
   for example (policy §2.2).
-- You cannot approve disputes, issue refunds or change charges (policy §5.4).
-  If the customer wants to dispute a charge, record it with propose_dispute and
-  tell them a person on the billing team will review it.
-- All amounts are in EUR.
+{NOT_COVERED_RULE}
 
 Pricing policy:
 
-{policy}
+{{policy}}
 """
 
 
-def build_system_prompt(customer_id: str) -> str:
-    """Day 1: the whole policy goes in the prompt. Day 2 replaces this with RAG (D21)."""
-    policy = (config.ROOT / "data" / "pricing_policy.md").read_text()
-    return SYSTEM_PROMPT.format(customer_id=customer_id, policy=policy)
+def build_system_prompt(customer_id: str, policy_mode: str) -> str:
+    """The system prompt for a policy mode: 'rag' or 'full' (D42)."""
+    if policy_mode == "full":
+        rules = FULL_POLICY_RULES.format(policy=config.POLICY_PATH.read_text())
+    else:
+        rules = RAG_POLICY_RULES
+    return SYSTEM_PROMPT.format(customer_id=customer_id, policy_rules=rules)
+
+
+def tool_schemas_for(policy_mode: str) -> list[dict]:
+    """The tools offered to the model: search_policy only in rag mode (D42)."""
+    if policy_mode == "rag":
+        return [*BILLING_TOOL_SCHEMAS, SEARCH_POLICY_SCHEMA]
+    return list(BILLING_TOOL_SCHEMAS)
 
 
 @dataclass
@@ -71,12 +103,19 @@ class Turn:
 class Agent:
     """One chat session. Never share an Agent between customers (D24)."""
 
-    def __init__(self, customer_id: str, client=None, model: str | None = None):
+    def __init__(self, customer_id: str, client=None, model: str | None = None,
+                 policy_mode: str | None = None):
         self.customer_id = customer_id
         self.client = client or config.make_client()  # tests pass a fake client
         self.model = model or config.LLM_MODEL
+        # Fixed for the whole conversation; evals create one Agent per mode.
+        self.policy_mode = policy_mode or config.policy_mode()
+        if self.policy_mode not in config.POLICY_MODES:
+            raise ValueError(f"policy_mode must be one of {config.POLICY_MODES}.")
+        self.tool_schemas = tool_schemas_for(self.policy_mode)
+        self.allowed_tools = {s["function"]["name"] for s in self.tool_schemas}
         self.messages: list[dict] = [
-            {"role": "system", "content": build_system_prompt(customer_id)},
+            {"role": "system", "content": build_system_prompt(customer_id, self.policy_mode)},
         ]
 
     def chat(self, user_message: str) -> Turn:
@@ -90,7 +129,7 @@ class Agent:
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=self.messages,
-                    tools=TOOL_SCHEMAS,
+                    tools=self.tool_schemas,
                     temperature=TEMPERATURE,
                 )
                 message = response.choices[0].message
@@ -130,7 +169,7 @@ class Agent:
         })
         for call in message.tool_calls:
             t0 = time.perf_counter()
-            result = run_tool(call.function.name, call.function.arguments)
+            result = run_tool(call.function.name, call.function.arguments, self.allowed_tools)
             trace.append(ToolCall(call.function.name, call.function.arguments, result,
                                   time.perf_counter() - t0))
             self.messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
@@ -144,7 +183,8 @@ def main() -> None:
     """A small terminal chat for trying the agent before the UI exists (D27)."""
     customer_id = sys.argv[1] if len(sys.argv) > 1 else "C001"
     agent = Agent(customer_id)
-    print(f"Chatting as {customer_id} with {agent.model}. Empty line or Ctrl-D to quit.\n")
+    print(f"Chatting as {customer_id} with {agent.model}, policy mode {agent.policy_mode}."
+          " Empty line or Ctrl-D to quit.\n")
     while True:
         try:
             text = input("you> ").strip()

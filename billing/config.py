@@ -17,6 +17,19 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("GROQ_API_KEY")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 
+POLICY_PATH = ROOT / "data" / "pricing_policy.md"
+POLICY_MODES = ("rag", "full")
+
+
+def policy_mode() -> str:
+    """How the agent gets the policy (D42): 'rag' searches it with the
+    search_policy tool, 'full' puts the whole file in the system prompt."""
+    mode = os.getenv("POLICY_MODE", "rag")
+    if mode not in POLICY_MODES:
+        raise ValueError(f"POLICY_MODE must be one of {POLICY_MODES}, not {mode!r}.")
+    return mode
+
+
 # Local embedding model for policy search (D38). The revision pins the exact
 # files on Hugging Face, so scores and eval results stay comparable over time.
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")

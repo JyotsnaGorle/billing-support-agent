@@ -175,7 +175,7 @@ def search_policy(query: str) -> dict:
 
 # What the model sees. The descriptions matter: they are how the model decides
 # which tool to call and with what arguments.
-TOOL_SCHEMAS = [
+BILLING_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
@@ -256,8 +256,15 @@ TOOLS = {
 }
 
 
-def run_tool(name: str, arguments: str) -> str:
-    """Run a tool call from the model. Takes and returns JSON text (D17: no exceptions)."""
+def run_tool(name: str, arguments: str, allowed: set[str]) -> str:
+    """Run a tool call from the model. Takes and returns JSON text (D17: no exceptions).
+
+    `allowed` is the set of tool names offered to the model in this conversation.
+    It is required, so a caller cannot forget the check: a tool the model was not
+    offered never runs, even if it is registered (R12, deny by default).
+    """
+    if name not in allowed:
+        return json.dumps({"error": f"Tool {name} is not available."})
     fn = TOOLS.get(name)
     if fn is None:
         return json.dumps({"error": f"Unknown tool: {name}"})

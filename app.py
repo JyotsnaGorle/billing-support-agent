@@ -4,13 +4,14 @@ Run:  .venv/bin/python app.py   then open http://127.0.0.1:7860
 Local only: no public share link (D33).
 """
 
+import json
 import sqlite3
 from contextlib import closing
 
 import gradio as gr
 
-from billing import config
-from billing.agent import Agent, Turn
+from billing import config, rag
+from billing.agent import Agent, ToolCall, Turn
 
 
 def customer_choices() -> list[tuple[str, str]]:
@@ -20,12 +21,22 @@ def customer_choices() -> list[tuple[str, str]]:
     return [(f"{cid} {name} ({plan})", cid) for cid, name, plan in rows]
 
 
+def format_result(call: ToolCall) -> str:
+    """A tool result for the debug panel. Searches show sections and scores,
+    since their full text would be cut off before the scores (D42)."""
+    if call.name == "search_policy":
+        results = json.loads(call.result).get("results")
+        if results:
+            return " · ".join(f"{r['section']} {r['score']:.2f}" for r in results)
+    result = call.result
+    return f"`{result if len(result) <= 200 else result[:200] + ' ...'}`"
+
+
 def format_trace(turn: Turn) -> str:
     """The debug panel: each tool call, its timing, and any error (D31)."""
     lines = []
     for call in turn.tool_calls:
-        result = call.result if len(call.result) <= 200 else call.result[:200] + " ..."
-        lines.append(f"- `{call.name}({call.arguments})` {call.seconds * 1000:.0f} ms  \n  → `{result}`")
+        lines.append(f"- `{call.name}({call.arguments})` {call.seconds * 1000:.0f} ms  \n  → {format_result(call)}")
     if not lines:
         lines.append("- no tool calls")
     if turn.error:
@@ -56,7 +67,7 @@ def switch_customer(_customer_id: str):
 def build_app() -> gr.Blocks:
     choices = customer_choices()
     with gr.Blocks(title="Acme Cloud API – Billing support", analytics_enabled=False) as app:
-        gr.Markdown("## Acme Cloud API – Billing support")
+        gr.Markdown(f"## Acme Cloud API – Billing support\nPolicy: `{config.policy_mode()}`")
         customer = gr.Dropdown(
             choices=choices, value=choices[0][1], label="Demo login",
             info="Not real authentication: pick which customer you are (R8).",
@@ -80,4 +91,7 @@ def build_app() -> gr.Blocks:
 
 
 if __name__ == "__main__":
+    if config.policy_mode() == "rag":  # also stops here if POLICY_MODE is invalid
+        print("Loading policy search model...")
+        rag.get_index()  # load now, so the first customer does not wait (D39)
     build_app().launch(server_name="127.0.0.1", share=False)

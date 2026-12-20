@@ -149,7 +149,8 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   refunds (§5.4) and asks it to cite policy sections. The full policy is pasted in.
 - **Alternatives:** no policy until Day 2; RAG straight away.
 - **Why:** the policy is one page, so the agent can explain charges from Day 1.
-  Day 2 replaces it with RAG and compares. The "this customer only" rule is a
+  Day 2 replaces it with RAG and compares.
+  Now the `full` mode of D42; the default is `rag`. The "this customer only" rule is a
   prompt instruction only, which Day 2 evals are expected to break (R1).
 
 ### D22. At most 5 tool rounds per customer message (done, 2026-12-19)
@@ -437,7 +438,7 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Known gap:** the eval check runs only in evals, so a real customer could
   still see a bad citation (R11).
 
-### D42. `POLICY_MODE` switch: `rag` (default) or `full` (decided, 2026-12-19)
+### D42. `POLICY_MODE` switch: `rag` (default) or `full` (done, 2026-12-20)
 - **Chosen:** a setting in `.env`.
   - `rag`: no policy in the system prompt; the agent has the `search_policy` tool.
   - `full`: the whole policy in the system prompt and no search tool, exactly
@@ -453,6 +454,29 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   the prompt, not by default.
 - **Cost:** two code paths, about 10 lines; tests check that each mode sets up
   the prompt and tools correctly.
+- **Built (2026-12-20):**
+  - The mode is chosen per `Agent` (`policy_mode=`, default from `POLICY_MODE`)
+    and fixed for the conversation, so the eval script can run both modes in one
+    process. An invalid value raises an error; the app checks it at startup.
+  - **Shared rules** (both modes): this customer only, tools for invoice data,
+    no approving disputes, refunds or charge changes, EUR.
+  - **`rag` rules:** look rules up with `search_policy` before explaining any
+    charge, price, fee, refund or dispute rule, not from memory; cite only
+    sections returned in this conversation (D41).
+  - **`full` rules:** explain charges with the pasted policy and cite the section.
+  - **Both modes** get the same "not covered" rule, so the modes differ only in
+    how the model gets the policy. Otherwise an eval difference could come from
+    the extra rule rather than from RAG.
+  - **"Suggest contacting the billing team", not "pass it to the billing team"**
+    (the wording first planned in D40): the agent has no tool to hand anything
+    over, so it must not promise to.
+  - **Section number removed from the shared rule** ("... change charges
+    (policy §5.4)"): in `rag` mode the model could repeat it without searching,
+    breaking the citation rule.
+  - The app loads the embedding model at startup in `rag` mode only.
+  - The debug panel shows searches as sections and scores
+    (`§2.2 0.66 · §2.1 0.36 · ...`) instead of cut-off text, and the page header
+    shows the mode.
 
 ### D43. RAG tests: chunking, retrieval and both policy modes (decided, 2026-12-19)
 - **Chosen:**
@@ -492,4 +516,4 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 | R9 | Indirect prompt injection: retrieved text goes straight into the model's context. Today the only source is our own policy, which we trust. If the knowledge base ever holds text others can write (help articles, customer notes, tickets), hidden instructions in it could steer the agent. | Not a risk yet (D37) | If other sources are added: treat retrieved text as data, review sources, add injection evals. |
 | R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
 | R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
-| R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Open | Step 4: `run_tool()` accepts only the tools offered in that conversation. |
+| R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Resolved (D42) | `run_tool()` now requires the set of offered tool names and refuses any other tool before it runs. The parameter is required, so a caller cannot forget the check (deny by default). |

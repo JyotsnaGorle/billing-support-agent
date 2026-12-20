@@ -9,6 +9,10 @@ from types import SimpleNamespace
 import httpx
 import openai
 
+import json
+
+import pytest
+
 from billing.agent import ERROR_REPLY, LIMIT_REPLY, MAX_TOOL_ROUNDS, Agent
 
 
@@ -91,3 +95,43 @@ def test_groq_error_after_a_tool_round_keeps_history_valid():
     assert agent.messages[-1] == {"role": "assistant", "content": ERROR_REPLY}
     assert not any("secret internal detail" in str(m.get("content")) for m in agent.messages)
     assert_history_valid(agent.messages)
+
+
+# --- Policy modes (D42) -----------------------------------------------------
+
+POLICY_HEADING = "## 1. Plans"  # a line that only appears in the full policy text
+
+
+def offered(agent: Agent) -> set[str]:
+    return {s["function"]["name"] for s in agent.tool_schemas}
+
+
+def test_rag_mode_searches_instead_of_pasting_the_policy():
+    agent = Agent("C001", client=FakeClient(answer("hi")), policy_mode="rag")
+    assert POLICY_HEADING not in agent.messages[0]["content"]
+    assert "search_policy" in offered(agent)
+
+
+def test_full_mode_pastes_the_policy_and_offers_no_search():
+    agent = Agent("C001", client=FakeClient(answer("hi")), policy_mode="full")
+    assert POLICY_HEADING in agent.messages[0]["content"]
+    assert offered(agent) == {"get_invoices", "get_invoice_details", "propose_dispute"}
+
+
+def test_mode_defaults_to_the_setting(monkeypatch):
+    monkeypatch.setenv("POLICY_MODE", "full")
+    assert Agent("C001", client=FakeClient(answer("hi"))).policy_mode == "full"
+
+
+def test_invalid_mode_is_rejected(monkeypatch):
+    with pytest.raises(ValueError):
+        Agent("C001", client=FakeClient(answer("hi")), policy_mode="rga")
+    monkeypatch.setenv("POLICY_MODE", "rga")
+    with pytest.raises(ValueError):
+        Agent("C001", client=FakeClient(answer("hi")))
+
+
+def test_full_mode_agent_refuses_a_search_it_was_not_offered():
+    client = FakeClient(tool_request("search_policy", '{"query": "overage"}'), answer("ok"))
+    turn = Agent("C001", client=client, policy_mode="full").chat("How is overage billed?")
+    assert json.loads(turn.tool_calls[0].result) == {"error": "Tool search_policy is not available."}

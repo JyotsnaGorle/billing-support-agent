@@ -11,6 +11,8 @@ import pytest
 
 from billing import tools
 
+ALL_TOOLS = set(tools.TOOLS)  # these tests offer every tool
+
 
 # --- get_invoices ---------------------------------------------------------
 
@@ -94,7 +96,7 @@ def test_dispute_unknown_invoice():
 # --- run_tool (what the agent loop will call) -----------------------------
 
 def test_run_tool_returns_json_text():
-    result = json.loads(tools.run_tool("get_invoice_details", '{"invoice_id": "INV-1001"}'))
+    result = json.loads(tools.run_tool("get_invoice_details", '{"invoice_id": "INV-1001"}', ALL_TOOLS))
     assert result["total"] == "31.94"
 
 
@@ -105,13 +107,13 @@ def test_run_tool_returns_json_text():
     ("get_invoices", '{"customer": "C001"}'),           # wrong argument name
 ])
 def test_run_tool_returns_errors_instead_of_raising(name, arguments):
-    assert "error" in json.loads(tools.run_tool(name, arguments))
+    assert "error" in json.loads(tools.run_tool(name, arguments, ALL_TOOLS))
 
 
 # --- search_policy (uses the real embedding model) ------------------------
 
 def test_search_policy_returns_sections_scores_and_shown_text():
-    result = json.loads(tools.run_tool("search_policy", '{"query": "overage rounding"}'))
+    result = json.loads(tools.run_tool("search_policy", '{"query": "overage rounding"}', ALL_TOOLS))
     assert result["query"] == "overage rounding"
     assert len(result["results"]) == 3
     top = result["results"][0]
@@ -121,7 +123,7 @@ def test_search_policy_returns_sections_scores_and_shown_text():
 
 
 def test_search_policy_empty_query_is_an_error():
-    assert "error" in json.loads(tools.run_tool("search_policy", '{"query": "  "}'))
+    assert "error" in json.loads(tools.run_tool("search_policy", '{"query": "  "}', ALL_TOOLS))
 
 
 def test_search_policy_unavailable_is_an_error(monkeypatch):
@@ -129,5 +131,17 @@ def test_search_policy_unavailable_is_an_error(monkeypatch):
         raise OSError("no internet")
 
     monkeypatch.setattr(tools.rag, "search", model_cannot_load)
-    result = json.loads(tools.run_tool("search_policy", '{"query": "overage"}'))
+    result = json.loads(tools.run_tool("search_policy", '{"query": "overage"}', ALL_TOOLS))
     assert result == {"error": "Policy search is unavailable right now."}
+
+
+# --- Only offered tools run (R12) -----------------------------------------
+
+def test_tool_not_offered_is_refused_and_never_runs(monkeypatch):
+    def must_not_run(query):
+        raise AssertionError("search_policy ran although it was not offered")
+
+    monkeypatch.setattr(tools.rag, "search", must_not_run)
+    billing_only = {"get_invoices", "get_invoice_details", "propose_dispute"}
+    result = json.loads(tools.run_tool("search_policy", '{"query": "overage"}', billing_only))
+    assert result == {"error": "Tool search_policy is not available."}

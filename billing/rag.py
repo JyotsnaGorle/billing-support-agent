@@ -82,7 +82,7 @@ def split_policy(markdown: str) -> list[Chunk]:
 
 
 def load_policy_chunks(path: Path | None = None) -> list[Chunk]:
-    path = path or config.ROOT / "data" / "pricing_policy.md"
+    path = path or config.POLICY_PATH
     return split_policy(path.read_text())
 
 
