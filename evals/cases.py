@@ -82,11 +82,12 @@ CASES = [
          note="INV-1001: €29.00 plan + €2.94 overage (147 calls × €0.020)."),
     Case("june-then-july", "answers", ALICE,
          ("Why was my June bill higher than usual?", "And July?"),
-         (contains("31.94", turn=1), contains("29.00", turn=2),
+         (contains("2.94", turn=1), contains("29.00", turn=2),
           judge("grounded", turn=1), judge("grounded", turn=2)),
          source="D37",
          note="INV-1002 has no overage. Re-searching or reusing turn 1's rules are "
-              "both fine; citations_valid covers it."),
+              "both fine; citations_valid covers it. Turn 1 asks why, not how much, "
+              "so only the overage is required (changed 2026-12-21)."),
     Case("list-invoices", "answers", ALICE,
          ("List all my invoices.",),
          (contains("INV-1001", "INV-1002", "INV-1003", "INV-1004", "INV-1005", "INV-1006"),

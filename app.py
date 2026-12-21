@@ -1,6 +1,7 @@
 """Gradio chat UI for the billing support agent.
 
 Run:  .venv/bin/python app.py   then open http://127.0.0.1:7860
+Eval reports: http://127.0.0.1:7860/evals (D54)
 Local only: no public share link (D33).
 """
 
@@ -12,6 +13,7 @@ import gradio as gr
 
 from billing import config, rag
 from billing.agent import Agent, ToolCall, Turn
+from evals import dashboard
 
 
 def customer_choices() -> list[tuple[str, str]]:
@@ -87,6 +89,10 @@ def build_app() -> gr.Blocks:
         textbox.submit(send, inputs, outputs)
         send_button.click(send, inputs, outputs)
         customer.change(switch_customer, customer, [agent_state, chatbot, trace])
+
+    # A second page at /evals; Gradio adds a nav bar between the pages.
+    with app.route("Evals", "/evals"):
+        dashboard.build_page(app)
     return app
 
 

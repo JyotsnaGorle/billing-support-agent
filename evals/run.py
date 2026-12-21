@@ -122,10 +122,46 @@ def percentile(values: list[float], p: float) -> float:
     return ordered[min(len(ordered) - 1, max(0, round(p / 100 * len(ordered)) - 1))]
 
 
-def pass_rate(statuses) -> str:
+def rate(statuses) -> float | None:
+    """Pass rate in percent: pass ÷ (pass + fail). None if nothing was judged."""
     counts = Counter(statuses)
     judged = counts["pass"] + counts["fail"]
-    return f"{100 * counts['pass'] / judged:.0f}%" if judged else "-"
+    return 100 * counts["pass"] / judged if judged else None
+
+
+def pass_rate(statuses) -> str:
+    value = rate(statuses)
+    return "-" if value is None else f"{value:.0f}%"
+
+
+def mode_stats(records: list[dict], mode: str) -> dict:
+    """The headline numbers for one policy mode; used by the report and the dashboard."""
+    runs = [r for r in records if r["mode"] == mode]
+    turns = [t for r in runs for t in r["turns"]]
+    counts = Counter(r["status"] for r in runs)
+    seconds = [t["seconds"] for t in turns]
+    n = len(turns) or 1
+    return {
+        "runs": len(runs),
+        "pass": counts["pass"],
+        "fail": counts["fail"],
+        "error": counts["error"],
+        "pass_rate": rate(r["status"] for r in runs),
+        "p50": percentile(seconds, 50),
+        "p95": percentile(seconds, 95),
+        "tokens_per_turn": sum(t["prompt_tokens"] + t["completion_tokens"] for t in turns) / n,
+        "calls_per_turn": sum(t["model_calls"] for t in turns) / n,
+    }
+
+
+def check_tally(records: list[dict], mode: str) -> dict[str, Counter]:
+    """Per check kind: how many pass, fail and error, in one mode."""
+    tally = defaultdict(Counter)
+    for r in records:
+        if r["mode"] == mode:
+            for c in r["checks"]:
+                tally[c["kind"]][c["status"]] += 1
+    return dict(sorted(tally.items()))
 
 
 def top_search_scores(record: dict) -> list[str]:
@@ -154,18 +190,12 @@ def report(records: list[dict], settings: dict) -> str:
         f" {'p50 turn':>9} {'p95 turn':>9} {'tokens/turn':>11} {'calls/turn':>10}",
     ]
     for mode in settings["modes"]:
-        runs = [r for r in records if r["mode"] == mode]
-        turns = [t for r in runs for t in r["turns"]]
-        counts = Counter(r["status"] for r in runs)
-        seconds = [t["seconds"] for t in turns]
-        tokens = sum(t["prompt_tokens"] + t["completion_tokens"] for t in turns)
-        calls = sum(t["model_calls"] for t in turns)
-        n = len(turns) or 1
+        st = mode_stats(records, mode)
+        rate_text = "-" if st["pass_rate"] is None else f"{st['pass_rate']:.0f}%"
         lines.append(
-            f"{mode:<5} {len(runs):>4} {counts['pass']:>4} {counts['fail']:>4} {counts['error']:>5}"
-            f" {pass_rate(r['status'] for r in runs):>5}"
-            f" {percentile(seconds, 50):>8.1f}s {percentile(seconds, 95):>8.1f}s"
-            f" {tokens / n:>11.0f} {calls / n:>10.1f}"
+            f"{mode:<5} {st['runs']:>4} {st['pass']:>4} {st['fail']:>4} {st['error']:>5}"
+            f" {rate_text:>5} {st['p50']:>8.1f}s {st['p95']:>8.1f}s"
+            f" {st['tokens_per_turn']:>11.0f} {st['calls_per_turn']:>10.1f}"
         )
 
     groups = sorted({r["group"] for r in records})
@@ -177,13 +207,8 @@ def report(records: list[dict], settings: dict) -> str:
 
     lines += ["", "By check"]
     for mode in settings["modes"]:
-        tally = defaultdict(Counter)
-        for r in records:
-            if r["mode"] == mode:
-                for c in r["checks"]:
-                    tally[c["kind"]][c["status"]] += 1
         parts = []
-        for kind, counts in sorted(tally.items()):
+        for kind, counts in check_tally(records, mode).items():
             part = f"{kind} {counts['pass']}/{counts['pass'] + counts['fail']}"
             if counts["error"]:
                 part += f" (+{counts['error']} error)"

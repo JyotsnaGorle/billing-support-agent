@@ -156,6 +156,9 @@ Run the evals (real LLM calls; see `evals/` and D51-D53 in the decisions log):
 .venv/bin/python -m evals.run --case dispute-confirm   # one case
 ```
 
+Every run is saved in `evals/results/`; open http://127.0.0.1:7860/evals while
+the app runs to see all runs, failures and each conversation.
+
 ## Configuration
 
 Settings are read from `.env` (see `.env.example`).
@@ -189,6 +192,7 @@ evals/
   cases.py              the eval conversations and what to check
   checks.py             code checks and the model judge
   run.py                runs the cases against the real model, prints a report
+  dashboard.py          the /evals page of the app
 docs/
   DECISIONS.md          every design decision and known risk
 tests/                  unit tests for tools, agent loop, policy modes, search and evals

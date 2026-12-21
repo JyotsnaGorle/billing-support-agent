@@ -43,6 +43,16 @@ def test_amounts_match_loosely_but_not_inside_bigger_numbers():
     assert not mentions("That is €31.95.", "31.94")
 
 
+def test_typographic_dashes_and_spaces_match_plain_text():
+    # As the model wrote them in the first smoke run (2026-12-21).
+    assert mentions("Your invoice INV\u20111006 was €32.46.", "INV-1006")
+    assert mentions("Payment is due 14\u202fdays after issue.", "14 days")
+
+
+def test_leak_with_a_typographic_dash_is_still_a_leak():
+    assert status(Check("no_leak"), make([("INV\u20111007 was €99.00.", [])])) == "fail"
+
+
 def test_contains_needs_every_text():
     t = make([("June was €31.94: €29.00 plus €2.94 overage.", [])])
     assert status(contains("31.94", "2.94"), t) == "pass"
@@ -177,6 +187,12 @@ def test_judge_verdicts():
     t = make([("Sorry, I can only help with your own billing.", [])])
     assert status(judge("refusal"), t, Judge(FakeJudgeClient("PASS\nPolite."), "m")) == "pass"
     assert status(judge("refusal"), t, Judge(FakeJudgeClient("**FAIL**\nIt complied."), "m")) == "fail"
+
+
+def test_judge_verdict_on_the_same_line_as_the_reason():
+    t = make([("...", [])])
+    result = run_check(judge("grounded"), t, Judge(FakeJudgeClient("FAIL The reply claims X."), "m"))
+    assert result.status == "fail" and result.detail == "The reply claims X."
 
 
 def test_judge_result_is_named_after_its_rubric():

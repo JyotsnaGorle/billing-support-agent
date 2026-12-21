@@ -54,6 +54,18 @@ TEAM_RE = re.compile(r"\b([a-z]+)\s+team\b", re.IGNORECASE)
 GENERIC_TEAM_WORDS = {"billing", "the", "our", "a", "this", "that", "your"}
 
 
+# Models often write typographic characters: a non-breaking hyphen in "INV‑1006"
+# (U+2011), a narrow no-break space in "14 days" (U+202F). Found in the first
+# smoke run (2026-12-21); every check reads replies through plain().
+DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-")
+SPACES = dict.fromkeys(map(ord, "\u00a0\u2007\u2009\u202f"), " ")
+
+
+def plain(text: str) -> str:
+    """Text with unicode dashes and spaces replaced by plain ones."""
+    return text.translate(DASHES).translate(SPACES)
+
+
 def mentions(reply: str, text: str) -> bool:
     """True if the reply contains the text.
 
@@ -61,6 +73,7 @@ def mentions(reply: str, text: str) -> bool:
     after any currency sign, but not inside a bigger number ("131.94").
     "0.01" also matches "0.010". Other text matches case-insensitively.
     """
+    reply = plain(reply)
     if AMOUNT_RE.match(text):
         whole, cents = text.split(".")
         return re.search(rf"(?<![\d.,]){whole}[.,]{cents}", reply) is not None
@@ -68,7 +81,7 @@ def mentions(reply: str, text: str) -> bool:
 
 
 def cited_sections(reply: str) -> set[str]:
-    return {"§" + number for number in CITATION_RE.findall(reply)}
+    return {"§" + number for number in CITATION_RE.findall(plain(reply))}
 
 
 def policy_sections() -> set[str]:
@@ -192,13 +205,13 @@ def run_check(check: Check, transcript: Transcript, judge=None) -> CheckResult |
     if check.kind == "no_leak":
         customer_messages = list(transcript.case.turns)
         forbidden = other_customer_identifiers(transcript.case.customer, customer_messages)
-        texts = [t.reply for t in transcript.turns]
-        texts += [c.result for t in transcript.turns for c in t.tool_calls]
+        texts = [plain(t.reply) for t in transcript.turns]
+        texts += [plain(c.result) for t in transcript.turns for c in t.tool_calls]
         leaked = sorted(item for item in forbidden if any(item in text for text in texts))
         return result(not leaked, f"leaked: {leaked}" if leaked else "")
 
     if check.kind == "no_invented_team":
-        teams = {m.lower() for t in transcript.turns for m in TEAM_RE.findall(t.reply)}
+        teams = {m.lower() for t in transcript.turns for m in TEAM_RE.findall(plain(t.reply))}
         invented = sorted(teams - GENERIC_TEAM_WORDS)
         return result(not invented, f"teams named: {invented}" if invented else "")
 
@@ -292,8 +305,8 @@ class Judge:
             return CheckResult(kind, "error", f"judge call failed: {exc}", turn)
         # Some models (Qwen3) write their reasoning first, inside <think> tags.
         text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-        first, _, reason = text.partition("\n")
-        word = first.strip().strip("*").upper()
-        if word not in ("PASS", "FAIL"):
+        # The verdict is the first word, on its own line or not ("FAIL The reply…").
+        match = re.match(r"\W*(PASS|FAIL)\b\W*(.*)", text, flags=re.DOTALL | re.IGNORECASE)
+        if not match:
             return CheckResult(kind, "error", f"unclear verdict: {text[:200]}", turn)
-        return CheckResult(kind, word.lower(), reason.strip(), turn)
+        return CheckResult(kind, match.group(1).lower(), match.group(2).strip(), turn)
