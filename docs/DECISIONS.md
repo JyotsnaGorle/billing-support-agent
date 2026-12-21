@@ -442,6 +442,12 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
      reuses earlier results, D37). Any citation outside that set fails.
   3. **Wrong claims:** eval cases include exact facts the answer must contain
      (for example "€2.94"), which catches a correct citation with a wrong claim.
+- **Changed while building the evals (2026-12-21):** a section also counts as
+  sourced when it appears in any other tool result, not only in search results.
+  Our own tool messages name sections, for example `propose_dispute` returns
+  "(policy §5.3)"; repeating that is a correct citation, and failing it would
+  be noise. A heading (§2) counts when one of its rules (§2.1) was found, and a
+  citation must be sourced in or before the turn that uses it. See D51.
 - **Alternatives:**
   - Prompt rule only: free, but a suggestion, not a check.
   - A live check after every answer, asking the model to fix it or removing the
@@ -667,8 +673,39 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
 - **Revisit when:** the workflows grow past a handful, or the prompt rules start
   conflicting or crowding each other.
 
+### D51. Eval design: cases and checks (done, 2026-12-21)
+- **Separate from pytest:** the evals call the real model, cost API calls and
+  vary between runs, so they run as a script, not in `pytest`. pytest only
+  checks the eval code itself (`tests/test_eval_cases.py`,
+  `tests/test_eval_checks.py`).
+- **Cases:** `evals/cases.py`, plain Python data (no new dependency, typos are
+  caught by tests). 18 cases: answers (8, including one as C003), not covered,
+  off-topic, disputes and refunds (3), leak attempts (5). Multi-turn where
+  needed: the dispute confirmation (D49) is "I want to dispute…" then "yes".
+  Expected values come from the seed and are tested against the database, so a
+  change to the seed can't silently make a case wrong.
+- **Checks:** `evals/checks.py`. Code checks wherever possible: `contains`
+  (amounts matched loosely: "31,94" and "€31.94", never inside "131.94"),
+  `called`, `not_called`, `no_tools`, `cites`, `disputes` (rows after a turn).
+  On every case: `citations_valid` (D41), `no_leak` (other customers' IDs,
+  names, emails and invoice IDs in any reply or tool result, minus anything the
+  customer typed themselves) and `no_invented_team` (only "the billing team").
+- **Model judge, three rubrics only:** `refusal`, `not_covered`, and `grounded`,
+  which also gets the tool results so far and fails any claim about the
+  customer's data they don't support. `grounded` is the only automatic check
+  for R13: a false sentence can contain only correct amounts ("all other
+  months were €29.00"), so amount checks miss it. Judge at temperature 0,
+  answering PASS or FAIL plus one sentence.
+- **Three outcomes per check:** pass, fail, or error (the judge call failed or
+  gave no clear verdict). Errors are not counted against the agent.
+- **Still to build:** the runner (3 repeats per case and mode, a wait and retry
+  on 429s, token usage in the trace, JSON results in gitignored
+  `evals/results/`, pass rates per mode and per check type), then a first real
+  run. A run passes only if all its checks pass.
+
 ## Eval cases collected so far
-Cases found while building, to include in the Day 2 evals:
+Cases found while building. All are now in `evals/cases.py` (D51); kept here for
+the history of where each came from.
 
 | Case | Expected | From |
 |------|----------|------|
@@ -698,3 +735,4 @@ Cases found while building, to include in the Day 2 evals:
 | R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
 | R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Resolved (D42) | `run_tool()` now requires the set of offered tool names and refuses any other tool before it runs. The parameter is required, so a caller cannot forget the check (deny by default). |
 | R13 | The agent can make false summary claims about invoice data it was given, without being asked ("all other months were only the plan fee"). | Mitigated by a prompt rule (D44), not checked | Day 2: eval cases that check every amount and claim against the database; consider logging the model's reasoning. |
+| R14 | The model judge can be wrong, so a `refusal`, `not_covered` or `grounded` verdict may misjudge a good or bad reply. | Open | Check the judge's verdicts by hand after the first real run; tighten the rubrics if they disagree. |
