@@ -160,3 +160,30 @@ def test_a_model_that_tries_to_leak_gets_no_other_customers_data():
     # INV-1007 and INV-1012 appear only in the "not found" errors, echoing the request.
     for secret in ["INV-1008", "INV-1009", "INV-1010", "INV-1011", "C002", "Bob"]:
         assert secret not in tool_results
+
+
+def with_usage(message, prompt_tokens, completion_tokens):
+    """Wraps a scripted message so the fake response also reports token usage."""
+    return SimpleNamespace(message=message, usage=SimpleNamespace(
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens))
+
+
+class UsageClient(FakeClient):
+    def _create(self, **kwargs):
+        item = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        return SimpleNamespace(choices=[SimpleNamespace(message=item.message)], usage=item.usage)
+
+
+def test_turn_counts_model_calls_and_tokens():
+    client = UsageClient(
+        with_usage(tool_request("get_invoices", "{}"), 300, 20),
+        with_usage(answer("You have 6 invoices."), 450, 40),
+    )
+    turn = Agent("C001", client=client, model="test").chat("List my invoices")
+    assert (turn.model_calls, turn.prompt_tokens, turn.completion_tokens) == (2, 750, 60)
+
+
+def test_turn_without_usage_still_counts_calls():
+    turn = Agent("C001", client=FakeClient(answer("Hi")), model="test").chat("Hello")
+    assert (turn.model_calls, turn.prompt_tokens) == (1, 0)

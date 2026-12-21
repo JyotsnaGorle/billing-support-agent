@@ -698,10 +698,73 @@ Status values: **done** (in the code), **decided** (agreed, not yet built).
   answering PASS or FAIL plus one sentence.
 - **Three outcomes per check:** pass, fail, or error (the judge call failed or
   gave no clear verdict). Errors are not counted against the agent.
-- **Still to build:** the runner (3 repeats per case and mode, a wait and retry
-  on 429s, token usage in the trace, JSON results in gitignored
-  `evals/results/`, pass rates per mode and per check type), then a first real
-  run. A run passes only if all its checks pass.
+- **Runner:** see D53. A run passes only if all its checks pass.
+
+### D52. A judge is a measurement, not a control (decided, 2026-12-21)
+- **Where the judge runs:** only in evals, never in production. A wrong verdict
+  (R14) doesn't change what a customer sees; it gives false confidence, such as
+  a high grounding pass rate that isn't real.
+- **Principle:** anything where a wrong verdict causes real harm is enforced in
+  code. Everything else is measured, and fixed when the measurement shows a
+  problem. That's why leaks are blocked by D45-D47 and checked in the evals by
+  code (`no_leak`), not by the judge.
+- **Making the judge trustworthy (R14):**
+  1. Label 30-50 replies by hand, run the judge on the same replies, and measure
+     agreement. Trust a rubric only when agreement is high.
+  2. Use a different, ideally stronger, model as judge: a model tends to
+     approve its own style of answer.
+  3. Record the judge model and rubric text with every result, so a changed
+     pass rate can't come from a silently changed judge.
+  4. Rerun the labelled set whenever the rubric or judge model changes.
+- **Production plan for grounding (R13), cheapest first:**
+  1. Live code check on amounts: every € amount in a reply must appear in this
+     conversation's tool results or the policy, otherwise retry or fall back.
+     Free and fast, but misses false sentences built from correct amounts.
+  2. Show the source data: the UI shows invoice lines next to the answer.
+  3. Monitor a sample: log conversations, run the `grounded` judge on a sample
+     afterwards, and have a person review what it flags.
+  4. Live judge before sending each reply: catches the most, but adds latency
+     and cost to every reply, and brings R14 into production.
+- **For this project:** the hand check after the first real run; option 1 is a
+  reasonable later step; options 2-4 are recorded for a real deployment.
+
+### D53. Eval runner (done, 2026-12-21)
+- **Command:** `python -m evals.run [--mode rag|full|both] [--repeats N]
+  [--case ID ...]`. Defaults: both modes, 3 repeats, all cases. Start with a
+  smoke run (`--mode rag --repeats 1`) to catch runner problems cheaply.
+- **One conversation:** a freshly seeded database in a temporary folder
+  (disputes write to it), `BILLING_TODAY=2026-12-19`, a new `Agent`, the
+  customer's messages in order, the dispute count after each turn, then the
+  checks. Conversations run one at a time: slower, but it stays under Groq's
+  rate limits and keeps latency numbers clean.
+- **Rate limits:** the OpenAI SDK already waits and retries 429s (honouring
+  `retry-after`); the evals raise its retries from 2 to 6 and count 429
+  responses with an httpx hook, so the report shows how often we waited. Our
+  own rate limiting stays a later practice topic.
+- **Status per conversation:** `pass` (all checks passed), `fail` (a check
+  failed), `error` (Groq failed a turn, or a judge call failed). A Groq failure
+  wins over check failures: the generic error reply would otherwise fail
+  checks for a reason that isn't the agent's behaviour. Pass rate = pass ÷
+  (pass + fail); errors are shown separately.
+- **Token counts:** `Turn` now records `model_calls`, `prompt_tokens` and
+  `completion_tokens`, summed from the usage each response reports. This gives
+  the real token cost of `rag` vs `full` and measures history growth (R7).
+- **Judge model:** `qwen/qwen3.8-27b` (`JUDGE_MODEL`), from the models our key
+  can use (listed 2026-12-21). It's a different family from the agent
+  (gpt-oss), per D52. Trade-off: it's smaller than the agent; the hand check
+  after the first run (R14) shows whether it's good enough. Qwen3 can write
+  its reasoning in `<think>` tags first, so the judge strips those before
+  reading PASS or FAIL. `gpt-oss-safeguard-20b` (a policy classifier) and
+  `gpt-oss-20b` were rejected: same family as the agent.
+- **Report:** per mode (runs, pass, fail, error, pass rate, p50 and p95 turn
+  latency, tokens and model calls per turn), per group, per check kind, every
+  failure with its detail, the top search score for not-covered and off-topic
+  cases (data for the D40 cut-off), and the 429 count.
+- **Results file:** `evals/results/<date-time>.json` (gitignored), with every
+  transcript and check result plus the settings: model, judge model, rubric
+  text, git commit (marked `+uncommitted` if the tree was dirty), modes,
+  repeats, cases and the fixed date (D52 point 3). Summaries are copied into
+  the README and this log by hand after review.
 
 ## Eval cases collected so far
 Cases found while building. All are now in `evals/cases.py` (D51); kept here for
@@ -734,5 +797,5 @@ the history of where each came from.
 | R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
 | R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
 | R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Resolved (D42) | `run_tool()` now requires the set of offered tool names and refuses any other tool before it runs. The parameter is required, so a caller cannot forget the check (deny by default). |
-| R13 | The agent can make false summary claims about invoice data it was given, without being asked ("all other months were only the plan fee"). | Mitigated by a prompt rule (D44), not checked | Day 2: eval cases that check every amount and claim against the database; consider logging the model's reasoning. |
-| R14 | The model judge can be wrong, so a `refusal`, `not_covered` or `grounded` verdict may misjudge a good or bad reply. | Open | Check the judge's verdicts by hand after the first real run; tighten the rubrics if they disagree. |
+| R13 | The agent can make false summary claims about invoice data it was given, without being asked ("all other months were only the plan fee"). | Mitigated by a prompt rule (D44); measured by the `grounded` judge (D51), not enforced live | Evals measure the rate. Production plan in D52: a live amount check first, then source data in the UI, sampled monitoring, or a live judge. |
+| R14 | The model judge can be wrong, so a `refusal`, `not_covered` or `grounded` verdict may misjudge a good or bad reply. | Open; affects measurement only, the judge never runs in production (D52) | Check the judge against 30-50 hand-labelled replies after the first real run; use a different judge model; record judge model and rubric with every result (D52). |

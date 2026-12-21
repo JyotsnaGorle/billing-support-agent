@@ -108,6 +108,10 @@ class Turn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     error: str | None = None  # set when the turn ended in LIMIT_REPLY or ERROR_REPLY
     seconds: float = 0.0
+    # Summed over the turn's model calls, from the usage each response reports (D53).
+    model_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 class Agent:
@@ -137,6 +141,12 @@ class Agent:
         start = time.perf_counter()
         trace: list[ToolCall] = []
         self.messages.append({"role": "user", "content": user_message})
+        calls = prompt_tokens = completion_tokens = 0
+
+        def counted(turn: Turn) -> Turn:
+            turn.model_calls = calls
+            turn.prompt_tokens, turn.completion_tokens = prompt_tokens, completion_tokens
+            return turn
 
         try:
             # Up to MAX_TOOL_ROUNDS rounds of tools, plus one last call for the answer.
@@ -147,12 +157,17 @@ class Agent:
                     tools=self.tool_schemas,
                     temperature=TEMPERATURE,
                 )
+                calls += 1
+                usage = getattr(response, "usage", None)
+                if usage:
+                    prompt_tokens += usage.prompt_tokens or 0
+                    completion_tokens += usage.completion_tokens or 0
                 message = response.choices[0].message
 
                 if not message.tool_calls:  # a plain answer: the turn is done
                     reply = message.content or ""
                     self.messages.append({"role": "assistant", "content": reply})
-                    return Turn(reply, trace, None, time.perf_counter() - start)
+                    return counted(Turn(reply, trace, None, time.perf_counter() - start))
 
                 if round_no == MAX_TOOL_ROUNDS:
                     break  # it still wants tools: don't run another round
@@ -163,9 +178,10 @@ class Agent:
             # Groq failed even after the SDK's retries. The raw error goes to the
             # terminal and the trace, never into the history the model sees (D23).
             log.warning("LLM call failed: %r", exc)
-            return self._end_with(ERROR_REPLY, f"{type(exc).__name__}: {exc}", trace, start)
+            return counted(
+                self._end_with(ERROR_REPLY, f"{type(exc).__name__}: {exc}", trace, start))
 
-        return self._end_with(LIMIT_REPLY, "tool round limit reached", trace, start)
+        return counted(self._end_with(LIMIT_REPLY, "tool round limit reached", trace, start))
 
     def _run_tool_calls(self, message, trace: list[ToolCall]) -> None:
         # The API requires the assistant's tool request to be followed by one

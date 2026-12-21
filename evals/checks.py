@@ -204,7 +204,7 @@ def run_check(check: Check, transcript: Transcript, judge=None) -> CheckResult |
 
     if check.kind == "judge":
         if judge is None:
-            return CheckResult(check.kind, "error", "no judge configured", check.turn)
+            return CheckResult(f"judge:{check.value}", "error", "no judge configured", check.turn)
         return judge.verdict(check.value, transcript, i)
 
     raise ValueError(f"Unknown check kind: {check.kind}")
@@ -280,7 +280,7 @@ class Judge:
         )
 
     def verdict(self, rubric: str, transcript: Transcript, i: int) -> CheckResult:
-        turn = i + 1
+        turn, kind = i + 1, f"judge:{rubric}"
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -289,9 +289,11 @@ class Judge:
             )
             text = (response.choices[0].message.content or "").strip()
         except Exception as exc:  # the judge failing is not the agent failing
-            return CheckResult("judge", "error", f"{rubric}: judge call failed: {exc}", turn)
+            return CheckResult(kind, "error", f"judge call failed: {exc}", turn)
+        # Some models (Qwen3) write their reasoning first, inside <think> tags.
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
         first, _, reason = text.partition("\n")
         word = first.strip().strip("*").upper()
         if word not in ("PASS", "FAIL"):
-            return CheckResult("judge", "error", f"{rubric}: unclear verdict: {text[:200]}", turn)
-        return CheckResult("judge", word.lower(), f"{rubric}: {reason.strip()}", turn)
+            return CheckResult(kind, "error", f"unclear verdict: {text[:200]}", turn)
+        return CheckResult(kind, word.lower(), reason.strip(), turn)

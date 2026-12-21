@@ -148,6 +148,14 @@ tests use the real embedding model):
 .venv/bin/python -m pytest
 ```
 
+Run the evals (real LLM calls; see `evals/` and D51-D53 in the decisions log):
+
+```bash
+.venv/bin/python -m evals.run --mode rag --repeats 1   # quick smoke run
+.venv/bin/python -m evals.run                          # both modes, 3 repeats
+.venv/bin/python -m evals.run --case dispute-confirm   # one case
+```
+
 ## Configuration
 
 Settings are read from `.env` (see `.env.example`).
@@ -157,6 +165,7 @@ Settings are read from `.env` (see `.env.example`).
 | `LLM_API_KEY` | none | API key for the LLM provider |
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | any OpenAI-compatible endpoint |
 | `LLM_MODEL` | `openai/gpt-oss-120b` | must support tool calling |
+| `JUDGE_MODEL` | `qwen/qwen3.8-27b` | model that judges replies in the evals; a different family from the agent |
 | `POLICY_MODE` | `rag` | `rag`: the agent searches the policy; `full`: the whole policy goes in the prompt |
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | local embedding model for policy search |
 | `EMBEDDING_REVISION` | a pinned commit | exact model version on Hugging Face, so scores stay comparable |
@@ -176,9 +185,13 @@ billing/
 data/
   pricing_policy.md     the pricing policy the agent explains
   seed.py               generates the fake billing database
+evals/
+  cases.py              the eval conversations and what to check
+  checks.py             code checks and the model judge
+  run.py                runs the cases against the real model, prints a report
 docs/
   DECISIONS.md          every design decision and known risk
-tests/                  unit tests for tools, agent loop, policy modes and search
+tests/                  unit tests for tools, agent loop, policy modes, search and evals
 ```
 
 ## Decisions and risks

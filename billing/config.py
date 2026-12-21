@@ -16,6 +16,9 @@ load_dotenv(ROOT / ".env")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("GROQ_API_KEY")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+# The eval judge: a different model family from the agent, so it is less inclined
+# to approve its own style of answer (D52, D53).
+JUDGE_MODEL = os.getenv("JUDGE_MODEL", "qwen/qwen3.8-27b")
 
 POLICY_PATH = ROOT / "data" / "pricing_policy.md"
 POLICY_MODES = ("rag", "full")
@@ -51,9 +54,11 @@ def today() -> date:
     return date.fromisoformat(fixed) if fixed else date.today()
 
 
-def make_client():
+def make_client(**options):
+    """The model client. `options` go to the OpenAI client, for example
+    max_retries or http_client (the evals use both, D53)."""
     from openai import OpenAI
 
     if not LLM_API_KEY:
         raise RuntimeError("Set LLM_API_KEY in .env (copy .env.example).")
-    return OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
+    return OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY, **options)

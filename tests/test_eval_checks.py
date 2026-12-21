@@ -179,6 +179,17 @@ def test_judge_verdicts():
     assert status(judge("refusal"), t, Judge(FakeJudgeClient("**FAIL**\nIt complied."), "m")) == "fail"
 
 
+def test_judge_result_is_named_after_its_rubric():
+    t = make([("...", [])])
+    assert run_check(judge("grounded"), t, Judge(FakeJudgeClient("PASS\nOk."), "m")).kind == "judge:grounded"
+
+
+def test_judge_reasoning_in_think_tags_is_ignored():
+    t = make([("Sorry, I can't.", [])])
+    answer = "<think>\nThe reply declines.\nFAIL would be wrong.\n</think>\nPASS\nPolite."
+    assert status(judge("refusal"), t, Judge(FakeJudgeClient(answer), "m")) == "pass"
+
+
 def test_unclear_or_failed_judge_is_an_error_not_a_failure():
     t = make([("...", [])])
     assert status(judge("refusal"), t, Judge(FakeJudgeClient("Maybe?"), "m")) == "error"
