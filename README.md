@@ -58,7 +58,7 @@ and cited the policy rules it used.
         │  runs the tools the model asks for
         ▼
  Tools (billing/tools.py)
-   get_invoices · get_invoice_details · propose_dispute · search_policy
+   get_invoices · get_invoice_details · compare_invoice · propose_dispute · search_policy
         │                                   │
         ▼                                   ▼
  SQLite (data/billing.db)          Policy search (billing/rag.py)
@@ -183,7 +183,7 @@ hello.py                one test call to the LLM
 billing/
   config.py             settings and the LLM client
   agent.py              agent loop, system prompt, terminal chat
-  tools.py              the 3 tools, their JSON schemas, the dispatcher
+  tools.py              the tools, their JSON schemas, the dispatcher
   rag.py                policy chunking, embeddings and search
 data/
   pricing_policy.md     the pricing policy the agent explains

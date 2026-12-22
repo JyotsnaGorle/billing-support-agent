@@ -73,13 +73,29 @@ def _period_label(period_start: str) -> str:
     return date.fromisoformat(period_start).strftime("%B %Y")
 
 
+# Overage line items are recognised by their description, as data/seed.py writes
+# them ("API overage: 147 calls over 1,000 included"). A real schema would have
+# a line-item type column; tests/test_tools.py checks the two stay in step.
+OVERAGE_PREFIX = "API overage"
+
+
 def get_invoices(ctx: ToolContext) -> dict:
-    """List the session customer's invoices, newest first."""
+    """List the session customer's invoices, newest first.
+
+    Each invoice also carries its overage amount, and the result lists which
+    invoices had overage and which didn't. Code states these facts so the model
+    doesn't have to summarize the rows itself, which is where it made false
+    claims such as "all other months were €29.00" (R13, D56).
+    """
     with closing(_connect()) as con:
         rows = con.execute(
-            "SELECT id, period_start, issued_on, due_on, status, total_cents"
-            " FROM invoices WHERE customer_id = ? ORDER BY issued_on DESC",
-            (ctx.customer_id,),
+            "SELECT i.id, i.period_start, i.issued_on, i.due_on, i.status, i.total_cents,"
+            "       COALESCE(SUM(CASE WHEN li.description LIKE ? THEN li.amount_cents END), 0)"
+            "         AS overage_cents"
+            " FROM invoices i LEFT JOIN line_items li ON li.invoice_id = i.id"
+            " WHERE i.customer_id = ?"
+            " GROUP BY i.id ORDER BY i.issued_on DESC",
+            (OVERAGE_PREFIX + "%", ctx.customer_id),
         ).fetchall()
 
     return {
@@ -92,9 +108,12 @@ def get_invoices(ctx: ToolContext) -> dict:
                 "due_on": r["due_on"],
                 "status": r["status"],
                 "total": _euros(r["total_cents"]),
+                "overage": _euros(r["overage_cents"]),
             }
             for r in rows
         ],
+        "invoices_with_overage": [r["id"] for r in rows if r["overage_cents"] > 0],
+        "invoices_without_overage": [r["id"] for r in rows if r["overage_cents"] == 0],
     }
 
 
@@ -130,6 +149,60 @@ def get_invoice_details(ctx: ToolContext, invoice_id: str) -> dict:
             for i in items
         ],
     }
+
+
+def compare_invoice(ctx: ToolContext, invoice_id: str) -> dict:
+    """One invoice compared with every other invoice of the session customer.
+
+    Code makes the comparison, against all invoices rather than a subset the
+    model picks: in the evals the model compared June only with the cheaper
+    months and claimed it was higher than "the later months" (R13, D57).
+    """
+    with closing(_connect()) as con:
+        if _find_invoice(con, ctx, invoice_id, "id") is None:
+            return {"error": f"Invoice {invoice_id} not found."}
+        overage_line = con.execute(
+            "SELECT quantity, unit_price FROM line_items"
+            " WHERE invoice_id = ? AND description LIKE ?",
+            (invoice_id, OVERAGE_PREFIX + "%"),
+        ).fetchone()
+
+    invoices = get_invoices(ctx)["invoices"]
+    this = next(inv for inv in invoices if inv["invoice_id"] == invoice_id)
+    others = [inv for inv in invoices if inv is not this]
+    total, overage = Decimal(this["total"]), Decimal(this["overage"])
+    brief = lambda inv: {k: inv[k] for k in ("invoice_id", "period", "total", "overage")}
+    higher_than = [brief(i) for i in others if Decimal(i["total"]) < total]
+    lower_than = [brief(i) for i in others if Decimal(i["total"]) > total]
+    same_as = [brief(i) for i in others if Decimal(i["total"]) == total]
+
+    summary = (
+        f"{invoice_id} ({this['period']}, €{this['total']}) is higher than "
+        f"{len(higher_than)} of the customer's {len(others)} other invoices, lower than "
+        f"{len(lower_than)} and the same as {len(same_as)}."
+    )
+    result = {
+        "invoice_id": invoice_id,
+        "period": this["period"],
+        "currency": "EUR",
+        "total": this["total"],
+        "plan_fee": _euros(int((total - overage) * 100)),
+        "overage": this["overage"],
+        "this_invoice_is_higher_than": higher_than,
+        "this_invoice_is_lower_than": lower_than,
+        "same_total_as": same_as,
+        "summary": summary,
+    }
+    if overage_line:
+        result["extra_calls"] = overage_line["quantity"]
+        result["price_per_extra_call"] = overage_line["unit_price"]
+        result["summary"] += (
+            f" It includes €{this['overage']} overage: {overage_line['quantity']:,} extra calls"
+            f" at €{overage_line['unit_price']} each."
+        )
+    else:
+        result["summary"] += " It has no overage."
+    return result
 
 
 def propose_dispute(ctx: ToolContext, invoice_id: str, reason: str) -> dict:
@@ -234,6 +307,25 @@ BILLING_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "compare_invoice",
+            "description": (
+                "Compare one invoice with all of the customer's other invoices: which were "
+                "higher, lower or the same, and what this one's total is made of (plan fee, "
+                "overage, extra calls). Use it for questions such as \"why was this bill "
+                "higher than usual?\"."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "invoice_id": {"type": "string", "description": "Invoice ID, e.g. INV-1001."},
+                },
+                "required": ["invoice_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "propose_dispute",
             "description": (
                 "Record a dispute about an invoice for the billing team to review. "
@@ -278,6 +370,7 @@ SEARCH_POLICY_SCHEMA = {
 TOOLS = {
     "get_invoices": get_invoices,
     "get_invoice_details": get_invoice_details,
+    "compare_invoice": compare_invoice,
     "propose_dispute": propose_dispute,
     "search_policy": search_policy,
 }

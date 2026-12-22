@@ -29,6 +29,57 @@ def test_get_invoices_lists_the_session_customers_invoices_newest_first():
     assert result["invoices"][-1]["period"] == "June 2026"
 
 
+def test_get_invoices_states_which_invoices_had_overage():
+    # Code states these facts so the model doesn't summarize the rows (R13, D56).
+    result = tools.get_invoices(ALICE)
+    overage = {inv["invoice_id"]: inv["overage"] for inv in result["invoices"]}
+    assert overage == {"INV-1006": "3.46", "INV-1005": "4.30", "INV-1004": "0.00",
+                       "INV-1003": "0.00", "INV-1002": "0.00", "INV-1001": "2.94"}
+    assert result["invoices_with_overage"] == ["INV-1006", "INV-1005", "INV-1001"]
+    assert result["invoices_without_overage"] == ["INV-1004", "INV-1003", "INV-1002"]
+
+
+def test_overage_matches_the_line_items_for_every_invoice(fresh_db):
+    # Overage is found by description (OVERAGE_PREFIX); check it against the
+    # line items for all customers, so a change to the seed's wording shows up.
+    con = sqlite3.connect(fresh_db)
+    for cid in ("C001", "C002", "C003"):
+        ctx = tools.ToolContext(cid, ALL_TOOLS)
+        for inv in tools.get_invoices(ctx)["invoices"]:
+            amounts = [row[0] for row in con.execute(
+                "SELECT amount_cents FROM line_items WHERE invoice_id = ? ORDER BY id",
+                (inv["invoice_id"],))]
+            plan_fee, extra = amounts[0], sum(amounts[1:])
+            assert inv["overage"] == f"{extra / 100:.2f}"
+            assert inv["total"] == f"{(plan_fee + extra) / 100:.2f}"
+
+
+# --- compare_invoice ------------------------------------------------------
+
+def test_compare_invoice_compares_with_every_other_invoice():
+    # D57: June was higher than July-September but lower than October and
+    # November; the model had claimed it was higher than "the later months".
+    result = tools.compare_invoice(ALICE, "INV-1001")
+    ids = lambda key: [inv["invoice_id"] for inv in result[key]]
+    assert ids("this_invoice_is_higher_than") == ["INV-1004", "INV-1003", "INV-1002"]
+    assert ids("this_invoice_is_lower_than") == ["INV-1006", "INV-1005"]
+    assert result["same_total_as"] == []
+    assert (result["plan_fee"], result["overage"], result["total"]) == ("29.00", "2.94", "31.94")
+    assert (result["extra_calls"], result["price_per_extra_call"]) == (147, "0.020")
+    assert result["summary"].startswith("INV-1001 (June 2026, €31.94) is higher than 3")
+
+
+def test_compare_invoice_without_overage():
+    result = tools.compare_invoice(ALICE, "INV-1002")
+    assert [i["invoice_id"] for i in result["same_total_as"]] == ["INV-1004", "INV-1003"]
+    assert len(result["this_invoice_is_lower_than"]) == 3
+    assert "extra_calls" not in result and result["summary"].endswith("It has no overage.")
+
+
+def test_compare_invoice_of_another_customer_is_not_found():
+    assert tools.compare_invoice(ALICE, "INV-1007") == {"error": "Invoice INV-1007 not found."}
+
+
 # --- get_invoice_details --------------------------------------------------
 
 def test_invoice_details_show_fee_and_overage():

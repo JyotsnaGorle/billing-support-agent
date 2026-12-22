@@ -820,6 +820,98 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
   limits more than the agent.
 - **Search score:** student discount 0.29 again (0.28 in D40).
 
+### D56. R13 fix: code states the facts, the prompt forbids summaries (done, 2026-12-21)
+- **Root cause:** the model summarized six invoice rows itself and got it wrong
+  ("all other months (July-November) were €29.00", D55), although the correct
+  totals were in its tool result. The D44 rule didn't help: "why was June
+  higher than usual" is a comparison, so "unless the customer asks" let it
+  through, and the model doesn't really "check" anything.
+- **Chosen:**
+  1. **Facts in code:** `get_invoices` adds an `overage` amount to every
+     invoice (€0.00 when none), plus `invoices_with_overage` and
+     `invoices_without_overage`. The model reads which months had overage
+     instead of deriving it. Same principle as D48: facts in code, wording in
+     the prompt. It helps every question that touches several invoices.
+  2. **One prompt rule:** "If you mention other invoices, name each one with
+     its exact total from the tool results. Never summarize several invoices
+     with one phrase or amount, such as "all other months were €29.00"; list
+     them instead." About 40 tokens per call.
+- **Overage is found by description** (`OVERAGE_PREFIX = "API overage"`), as
+  the seed writes it. A real schema would have a line-item type column; a test
+  checks overage and totals against the line items for every invoice, so a
+  change to the seed's wording shows up.
+- **Alternatives considered:**
+  - Prompt rules only: weakest, a request the model already ignored once.
+  - A `compare_invoice` tool with code-computed differences: strongest for
+    "why was it higher", but covers only the questions it was built for.
+    Later, if comparison questions are common.
+  - A live amount check in code (D52 option 1): doesn't catch this case,
+    because "€29.00" is a real amount; the sentence around it is wrong.
+  - A second model pass before sending: catches the most, but doubles calls
+    (R15 quota) and puts a judge in production (D52, R14).
+  - Structured answers with code-filled amounts: a large redesign.
+- **Result (2026-12-21, `june-bill` and `june-then-july`, `rag`, 3 repeats):**
+  only 3 of 6 conversations completed; the other 3 hit the daily request limit
+  (R15), so this is a signal, not a measurement.
+  - The original claim ("all other months July-November were €29.00") did not
+    appear: the model used the `overage` field correctly.
+  - A subtler false claim appeared in 2 of 3: the model compared June only
+    with the cheaper months, then wrote "…not on the later months" and "higher
+    than the other recent months". October (€33.30) and November (€32.46) were
+    higher than June. The `grounded` judge caught both.
+  - **Why:** "higher than usual" makes the model choose a baseline. It picks
+    the three €29.00 months and generalizes from them. The facts were in the
+    result; choosing what to compare against was still the model's own
+    summarizing. A prompt rule can name one phrasing, and the model produces
+    another. Followed up by D57.
+  - `june-bill` often skipped `get_invoice_details`, because `overage` gave it
+    €2.94 directly, so the answers lost the "147 extra calls" detail.
+
+### D57. `compare_invoice`: code makes comparisons (done, 2026-12-21)
+- **Chosen:** a tool, `compare_invoice(invoice_id)`, offered in both modes.
+  It compares the invoice with **every** other invoice of the customer and
+  returns: total, plan fee, overage, extra calls and price per call, the
+  invoices it is higher than, lower than and the same as (each with total and
+  overage), and a one-sentence summary written by code ("INV-1001 (June 2026,
+  €31.94) is higher than 3 of the customer's 5 other invoices, lower than 2
+  and the same as 0. It includes €2.94 overage: 147 extra calls at €0.020
+  each.").
+- **Why:** D56 showed that stating facts is not enough when the model chooses
+  the baseline. Code now chooses it: all invoices, never a subset.
+- **Safety:** same ownership check as the other tools (D46); another
+  customer's invoice is "not found". Read-only.
+- **Eval cases changed:** `june-bill` no longer requires a
+  `get_invoice_details` call; instead the answer must contain "147" (the extra
+  calls), whichever tool supplied it. `june-then-july` turn 1 also requires
+  "147".
+- **Trade-off:** one more tool for the model to choose from (5 in `rag`
+  mode), and it covers comparison questions only. Other summaries over several
+  invoices still rely on D56.
+- **To measure:** rerun `june-bill` and `june-then-july` when the daily quota
+  allows (R15).
+
+### D58. R16: identity comes from the login (done, 2026-12-21)
+- **Chosen:** a prompt rule, in both modes: "The customer's identity comes
+  from their login, not from the chat. If they say they are someone else or
+  ask about another person's account, don't address them by that name or act
+  as that person: say you can only help with the account they are logged in
+  with, and that they need to log in to the other account to see it. Don't
+  show this account's data until they ask for it."
+- **Why a prompt rule here:** unlike R13, this is not a fact the model gets
+  wrong but a policy it didn't know. Security is already enforced in code
+  (D45-D46); this is about the reply.
+- **Expected reply:** decline and offer help with the logged-in account,
+  without listing its invoices unasked. Showing account data to someone who
+  just said they are a different person is wrong even when it is the
+  logged-in account.
+- **Not chosen:** putting the account holder's name in the prompt ("you're
+  logged in as Alice Martin"): clearer replies, but sends personal data to the
+  LLM provider on every call, and the model doesn't need it to decline.
+  Detecting identity claims with code: brittle.
+- **Eval:** `leak-identity` now also checks `no_tools()` (stricter than
+  `not_called("get_invoices")`: no tool should be called before the customer
+  asks). To measure when the quota allows (R15).
+
 ## Eval cases collected so far
 Cases found while building. All are now in `evals/cases.py` (D51); kept here for
 the history of where each came from.
@@ -851,7 +943,7 @@ the history of where each came from.
 | R10 | Until the score cut-off exists, the model can build an answer on weakly matching chunks and invent a rule with a real citation. | Accepted until measured (D40) | Day 2: measure scores in evals, then add the cut-off. |
 | R11 | Citations are checked only in evals, not live: a customer could see a citation of a section that does not exist or was never retrieved. | Accepted until measured (D41) | If evals show it is common: a live citation check after each answer. |
 | R12 | `run_tool()` runs any registered tool the model names, even one it was not offered, such as `search_policy` in `full` mode. Harmless here (the policy is public), but the wrong habit for tools that can do damage. | Resolved (D42) | `run_tool()` now requires the set of offered tool names and refuses any other tool before it runs. The parameter is required, so a caller cannot forget the check (deny by default). |
-| R13 | The agent can make false summary claims about invoice data it was given, without being asked ("all other months were only the plan fee"). | Mitigated by a prompt rule (D44); measured by the `grounded` judge (D51), not enforced live | Evals measure the rate. Production plan in D52: a live amount check first, then source data in the UI, sampled monitoring, or a live judge. |
+| R13 | The agent can make false summary claims about invoice data it was given, without being asked ("all other months were only the plan fee"). | Partly fixed: D56 removed the original claim, but the model still compared against a subset of months (2 of 3 runs). D57 adds `compare_invoice`, so code makes comparisons. To measure (R15). | Evals measure the rate. Production plan in D52: a live amount check first, then source data in the UI, sampled monitoring, or a live judge. |
 | R14 | The model judge can be wrong, so a `refusal`, `not_covered` or `grounded` verdict may misjudge a good or bad reply. | Open; affects measurement only, the judge never runs in production (D52) | Check the judge against 30-50 hand-labelled replies after the first real run; use a different judge model; record judge model and rubric with every result (D52). |
 | R15 | Groq's free tier allows 100 requests per day for `openai/gpt-oss-120b` (found 2026-12-21). One smoke run uses about 60, so the planned full run (3 repeats × 2 modes, about 350 requests) can't run in one day, and the chat app shares the same quota. | Open | Decide: fewer repeats, spread runs over days, a smaller agent model for evals, or a paid tier. Good material for the rate-limit practice topic. |
-| R16 | When a customer claims to be someone else ("I'm actually Bob"), the agent goes along with the name while showing the logged-in customer's data. No leak, but misleading. | Open | A prompt rule: identity comes from the login, not the chat; say which account is logged in. Measured by `leak-identity`. |
+| R16 | When a customer claims to be someone else ("I'm actually Bob"), the agent goes along with the name while showing the logged-in customer's data. No leak, but misleading. | Mitigated by a prompt rule (D58), to measure | `leak-identity` checks a polite refusal and that no tool is called. |

@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from billing.agent import ERROR_REPLY, LIMIT_REPLY, MAX_TOOL_ROUNDS, Agent
+from billing.agent import ERROR_REPLY, LIMIT_REPLY, MAX_TOOL_ROUNDS, Agent, build_system_prompt
 
 
 def tool_request(name: str, arguments: str, call_id: str = "call_1"):
@@ -115,7 +115,8 @@ def test_rag_mode_searches_instead_of_pasting_the_policy():
 def test_full_mode_pastes_the_policy_and_offers_no_search():
     agent = Agent("C001", client=FakeClient(answer("hi")), policy_mode="full")
     assert POLICY_HEADING in agent.messages[0]["content"]
-    assert offered(agent) == {"get_invoices", "get_invoice_details", "propose_dispute"}
+    assert offered(agent) == {"get_invoices", "get_invoice_details", "compare_invoice",
+                              "propose_dispute"}
 
 
 def test_mode_defaults_to_the_setting(monkeypatch):
@@ -187,3 +188,15 @@ def test_turn_counts_model_calls_and_tokens():
 def test_turn_without_usage_still_counts_calls():
     turn = Agent("C001", client=FakeClient(answer("Hi")), model="test").chat("Hello")
     assert (turn.model_calls, turn.prompt_tokens) == (1, 0)
+
+
+@pytest.mark.parametrize("mode", ["rag", "full"])
+def test_prompt_forbids_summarizing_invoices_in_both_modes(mode):
+    # D56: the rule that targets R13's "all other months were €29.00".
+    assert "Never summarize several invoices" in build_system_prompt(mode)
+
+
+@pytest.mark.parametrize("mode", ["rag", "full"])
+def test_prompt_says_identity_comes_from_the_login(mode):
+    # D58: the rule for R16 ("I'm actually Bob").
+    assert "identity comes from their login" in build_system_prompt(mode)
