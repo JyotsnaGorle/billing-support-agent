@@ -912,6 +912,30 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
   `not_called("get_invoices")`: no tool should be called before the customer
   asks). To measure when the quota allows (R15).
 
+### D59. Voice input: local speech-to-text with faster-whisper (in progress, 2026-12-27)
+- **Chosen:** `faster-whisper` (CTranslate2), running locally on the CPU with
+  8-bit weights. Recordings never leave the machine. Groq's hosted
+  `whisper-large-v3` was not chosen: it would send customer voice to a third
+  party and use the daily quota (R15).
+- **Flow:** push-to-talk in the chat UI; the transcript goes into the textbox
+  for the customer to check and send. Not auto-sent: a misheard invoice ID
+  could otherwise become a wrong dispute (D49). The agent and tools don't
+  change.
+- **Model:** `small` (`WHISPER_MODEL`), pinned revision (`WHISPER_REVISION`,
+  for `small` only), English (`WHISPER_LANGUAGE=en`; empty means detect). The
+  download is 486 MB (stored at 16-bit, converted to 8-bit on load). Loaded
+  once on first use, like the policy index (D39).
+- **Billing vocabulary:** an `initial_prompt` with our terms ("INV-1006",
+  "overage", plan names, "€31.94"). A code normalizer for spoken invoice IDs
+  is decided after measuring.
+- **Limits:** recordings over 30 seconds are refused before the transcription
+  runs; the silence filter (`vad_filter`) is on, since Whisper invents text on
+  silence. Failures come back as a customer-facing message, never an
+  exception; details go to the log.
+- **Steps:** 1. `billing/speech.py` and tests (done). 2. Measurement with
+  synthetic clips. 3. Microphone in the UI, deleting each recording after
+  transcription. 4. Log and README.
+
 ## Eval cases collected so far
 Cases found while building. All are now in `evals/cases.py` (D51); kept here for
 the history of where each came from.

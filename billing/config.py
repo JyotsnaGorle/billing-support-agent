@@ -38,6 +38,16 @@ def policy_mode() -> str:
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 EMBEDDING_REVISION = os.getenv("EMBEDDING_REVISION", "1110a243fdf4706b3f48f1d95db1a4f5529b4d41")
 
+# Local speech-to-text with faster-whisper (D59). The revision is pinned for the
+# default model only; if you choose another size, set WHISPER_REVISION yourself
+# or leave it empty for the latest files.
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
+WHISPER_REVISION = os.getenv(
+    "WHISPER_REVISION",
+    "536b0662742c02347bc0e980a01041f333bce120" if WHISPER_MODEL == "small" else "",
+) or None
+WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "en") or None  # empty: detect the language
+
 
 # These two are functions, not constants, so tests can change them with
 # environment variables after this module has been imported.
