@@ -958,6 +958,19 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
     "invoice" became "invoices" once.
   - **The hint text** made little difference to accuracy; it changed "INV
     1006" into "INV-1006", the form our tools use.
+- **Invoice-ID normalizer (decided after the measurement):**
+  `normalize_invoice_ids()` rewrites spoken IDs to the tools' form,
+  `INV-` plus 4 digits, with two rules only: "invoice(s)" (optionally
+  "number", "no.", "#") followed by 4 digits that may be split by ".", ","
+  or a space ("invoice 10.05" → "invoice INV-1005"); and "INV" followed by 4
+  digits with a space, "#" or any dash ("INV 1006" → "INV-1006"). An amount
+  after "invoice" stays as it is when a currency follows ("invoice 32.46
+  euros"). The transcript keeps Whisper's own text as `raw_text` for the debug
+  panel. Rerun on the same clips: invoice IDs found in the `INV-` form 12/12
+  (was 4/12), with "ten oh five" now `INV-1005` in all 4 runs.
+- **Limits of the normalizer:** IDs are assumed to be 4 digits, as in our
+  data. "invoice 10.05" with no currency is read as an ID, not an amount; the
+  customer sees the transcript in the textbox before sending and can fix it.
 - **Steps:** 1. `billing/speech.py` and tests (done). 2. Measurement (done).
   3. Microphone in the UI, deleting each recording after transcription.
   4. Log and README.

@@ -11,6 +11,7 @@ GPU support on macOS, and int8 is the fastest CPU option.
 
 import logging
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -32,14 +33,36 @@ INITIAL_PROMPT = (
 )
 
 
+# Spoken invoice IDs, as Whisper writes them (D59 measurement):
+#   "invoice ten oh five" -> "invoice 10.05"     "INV 1006" -> no hyphen
+# Our IDs are "INV-" plus 4 digits. Two rules, nothing else is touched:
+# 1. "invoice"/"invoices", optionally "number"/"no."/"#", then 4 digits that may
+#    be split by ".", "," or a space, and not followed by a currency, so an
+#    amount ("invoice 32.46 euros") stays as it is.
+INVOICE_WORD_ID = re.compile(
+    r"\b(invoices?)\s+(?:number\s+|no\.?\s*|#\s*)?(\d{2})[.,\s]?(\d{2})\b"
+    r"(?!\s*(?:euros?\b|eur\b|€))",
+    re.IGNORECASE,
+)
+# 2. "INV" followed by 4 digits, with a space, "#" or any kind of dash.
+INV_PREFIX_ID = re.compile(r"\bINV\s*[-#\u2010-\u2015]?\s*(\d{4})\b", re.IGNORECASE)
+
+
+def normalize_invoice_ids(text: str) -> str:
+    """Rewrite spoken invoice IDs to the form the tools use: "INV-1005"."""
+    text = INVOICE_WORD_ID.sub(lambda m: f"{m.group(1)} INV-{m.group(2)}{m.group(3)}", text)
+    return INV_PREFIX_ID.sub(lambda m: f"INV-{m.group(1)}", text)
+
+
 @dataclass(frozen=True)
 class Transcript:
-    text: str                 # empty when error is set
+    text: str                 # empty when error is set; invoice IDs normalized
     error: str | None         # a message for the customer, or None
     audio_seconds: float      # length of the recording
     seconds: float            # time spent transcribing
     language: str | None = None
     confidence: float | None = None  # 0-1, from Whisper's average log-probability
+    raw_text: str = ""        # what Whisper wrote, before normalize_invoice_ids()
 
 
 _model = None
@@ -99,11 +122,12 @@ def transcribe(path: str | Path, model=None) -> Transcript:
         log.warning("Transcription failed: %r", exc)
         return failed("Sorry, I couldn't process that recording. Please try again or type.")
 
-    text = " ".join(s.text.strip() for s in segments).strip()
-    if not text:
+    raw_text = " ".join(s.text.strip() for s in segments).strip()
+    if not raw_text:
         return failed("I didn't catch any speech. Please try again.", info.duration)
     return Transcript(
-        text=text,
+        text=normalize_invoice_ids(raw_text),
+        raw_text=raw_text,
         error=None,
         audio_seconds=info.duration,
         seconds=time.perf_counter() - start,

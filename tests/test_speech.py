@@ -4,7 +4,9 @@ import math
 from types import SimpleNamespace
 
 from billing import speech
-from billing.speech import MAX_AUDIO_SECONDS, transcribe
+import pytest
+
+from billing.speech import MAX_AUDIO_SECONDS, normalize_invoice_ids, transcribe
 
 
 def segment(text, start=0.0, end=2.0, prob=0.9):
@@ -85,3 +87,42 @@ def test_model_is_loaded_once(monkeypatch):
     monkeypatch.setattr(speech, "_model", None)
     assert speech.get_model() is speech.get_model()
     assert len(loads) == 1 and loads[0]["compute_type"] == "int8" and loads[0]["device"] == "cpu"
+
+
+# --- Spoken invoice IDs (D59 measurement) -----------------------------------
+
+@pytest.mark.parametrize("heard, expected", [
+    ("I think invoice 10.05 has the wrong number of calls.",   # "ten oh five", all 4 runs
+     "I think invoice INV-1005 has the wrong number of calls."),
+    ("I want to dispute invoice INV 1006.", "I want to dispute invoice INV-1006."),
+    ("Can you show me invoice 1001?", "Can you show me invoice INV-1001?"),
+    ("Show me invoices 10 02 please", "Show me invoices INV-1002 please"),
+    ("Invoice number 1003 is wrong", "Invoice INV-1003 is wrong"),
+    ("invoice #1004", "invoice INV-1004"),
+    ("What about inv1006?", "What about INV-1006?"),
+    ("Dispute INV\u20111006", "Dispute INV-1006"),             # non-breaking hyphen
+])
+def test_spoken_invoice_ids_are_normalized(heard, expected):
+    assert normalize_invoice_ids(heard) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "My November invoice was €32.46. Why?",
+    "My invoice 32.46 euros looks wrong",          # an amount, not an ID
+    "Why was my June bill higher than usual?",
+    "I made 1006 calls on my invoice",             # a number not after "invoice"
+    "I want to dispute invoice INV-1006, the overage looks wrong.",
+])
+def test_other_text_is_left_alone(text):
+    assert normalize_invoice_ids(text) == text
+
+
+def test_normalizing_twice_changes_nothing():
+    once = normalize_invoice_ids("invoice 10.05 and INV 1006")
+    assert normalize_invoice_ids(once) == once
+
+
+def test_transcript_keeps_what_whisper_wrote():
+    result = transcribe("clip.wav", model=FakeWhisper([segment("Dispute invoice 10.05")]))
+    assert result.text == "Dispute invoice INV-1005"
+    assert result.raw_text == "Dispute invoice 10.05"
