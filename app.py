@@ -7,6 +7,7 @@ VOICE_INPUT=off hides it.
 Local only: no public share link (D33).
 """
 
+import base64
 import json
 import sqlite3
 from contextlib import closing
@@ -108,6 +109,39 @@ def on_recording(path: str | None, current_text: str, customer_id: str):
     return text, None, debug
 
 
+def notice_js() -> str:
+    """Browser code run after every reply (D61). If the chat tab is hidden or
+    the page doesn't have focus (another tab, a minimized window, or another
+    app in front), and the option is on, it marks the tab title and says that a
+    reply is waiting:
+    the ElevenLabs clip if it was generated, else the browser's own voice. Only
+    the browser knows whether the tab is visible (Page Visibility API).
+
+    The clip is embedded as a data URL, so no file has to be served."""
+    clip = "null"
+    if config.NOTICE_PATH.exists():
+        encoded = base64.b64encode(config.NOTICE_PATH.read_bytes()).decode()
+        clip = json.dumps(f"data:audio/mpeg;base64,{encoded}")
+    return f"""(enabled) => {{
+  const notice = window.__replyNotice ??= (() => {{
+    const state = {{ title: document.title }};
+    const restore = () => {{ if (!document.hidden) document.title = state.title; }};
+    document.addEventListener("visibilitychange", restore);
+    window.addEventListener("focus", restore);
+    return state;
+  }})();
+  const away = document.hidden || !document.hasFocus();
+  if (!enabled || !away) return;
+  document.title = "● Reply waiting";
+  const speak = () => {{
+    if ("speechSynthesis" in window)
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance({json.dumps(config.NOTICE_TEXT)}));
+  }};
+  const clip = {clip};
+  if (clip) new Audio(clip).play().catch(speak); else speak();
+}}"""
+
+
 def switch_customer(_customer_id: str):
     """A new customer gets a fresh Agent and an empty chat, so no history carries over."""
     return None, [], "No messages yet."
@@ -129,6 +163,10 @@ def build_app() -> gr.Blocks:
         if config.voice_input_enabled():
             voice = gr.Audio(sources=["microphone"], type="filepath",
                              label="Or speak your question (transcribed on this computer)")
+        notice_box = None
+        if config.reply_notice_enabled():
+            notice_box = gr.Checkbox(
+                value=True, label="Tell me when a reply is ready while I'm in another tab")
         with gr.Accordion("Debug: tool calls", open=False):
             trace = gr.Markdown("No messages yet.")
 
@@ -137,8 +175,11 @@ def build_app() -> gr.Blocks:
 
         inputs = [textbox, chatbot, agent_state, customer]
         outputs = [textbox, chatbot, agent_state, trace]
-        textbox.submit(send, inputs, outputs)
-        send_button.click(send, inputs, outputs)
+        events = [textbox.submit(send, inputs, outputs), send_button.click(send, inputs, outputs)]
+        if notice_box is not None:
+            script = notice_js()
+            for event in events:  # after the reply is in the chat, check the tab
+                event.then(None, notice_box, None, js=script)
         customer.change(switch_customer, customer, [agent_state, chatbot, trace])
         if voice is not None:
             voice.stop_recording(on_recording, [voice, textbox, customer],

@@ -1018,6 +1018,55 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
   transcriptions to be repeated. 0.4 gives no false alarms there, with little
   margin. Word probability is a noisy signal; to revisit with real voices.
 
+### D61. Spoken notice when a reply is ready in a hidden tab (done, 2026-12-27)
+- **Chosen:** text-to-speech only as a notice. When a reply arrives and the
+  customer isn't looking at the chat, the browser marks the tab title "● Reply
+  waiting" and says "There's a reply waiting for you." The title goes back when
+  the tab is shown or gets focus. Replies take 2-15 s, and up to 50 s under rate limits (D55), long
+  enough to switch tabs.
+- **Rejected first design:** speaking every reply with ElevenLabs. Replies
+  would go to a second third party, which keeps requests on non-enterprise
+  plans (`enable_logging=false` is enterprise only), and 300-1,000 characters
+  per reply would use the free tier's ~20,000 Flash characters a month after
+  30-60 replies.
+- **A fixed sentence, generated once:** `python -m billing.tts` makes the clip
+  with ElevenLabs (`eleven_flash_v2_5`, voice "George", MP3 at 64 kbps) and
+  saves it in `data/voice/` (gitignored: the free plan's terms on reusing
+  generated audio weren't in the pages read). The chat plays the file, so no
+  customer data goes to ElevenLabs, there is no runtime delay or network
+  failure, and the cost is about 16 credits once. One neutral sentence covers
+  answers and errors alike.
+- **Fallback:** without the clip (no ElevenLabs key), the browser's own voice
+  (`speechSynthesis`) says the same sentence.
+- **"Not looking" means hidden or not focused:** `document.hidden ||
+  !document.hasFocus()`. `document.hidden` alone covers another tab and a
+  minimized window, but not another app in front of a visible browser window,
+  the common "I went to my editor while waiting" case. Checking focus covers
+  it. Cost: someone watching the chat beside another app they're typing in
+  hears an unneeded notice. Not covered: a closed tab, or a muted Mac (only the
+  title changes). A desktop notification (Notification API) is the option if
+  sound isn't enough.
+- **How:** the check runs in the browser, since only the browser knows whether
+  the tab is visible or focused (Page Visibility API): a few lines of
+  JavaScript attached after each Send (`.then(None, ..., js=...)`). The clip is
+  embedded as a data URL, so Gradio doesn't have to serve a file. A checkbox,
+  on by default, lets the customer turn it off; `REPLY_NOTICE=off` removes it.
+- **ElevenLabs API, from the docs read 2026-12-27:** `POST
+  /v1/text-to-speech/{voice_id}`, header `xi-api-key`, called with `httpx`
+  rather than the SDK (one POST; the SDK's return type isn't documented).
+  Flash doesn't read numbers unless `apply_text_normalization` is on. Free
+  tier: 10,000 credits a month; whether it includes API access wasn't stated.
+- **Tested by hand in Chrome (2026-12-27):** the clip was generated (14 KB,
+  "George", about 16 credits; the key needed the Text to Speech permission,
+  ElevenLabs answered 401 without it). First try: the title changed while away,
+  so the script ran on time, but Chrome held the sound back until the tab was
+  shown again. Second try: the sound played in the background. Possible cause:
+  Chrome may allow background sound only after the tab has played sound once,
+  which would make the first notice after each page load silent. To check by
+  reloading and trying once; if so, the fix is to unlock audio on the Send
+  click (Web Audio `AudioContext`), with a desktop notification as fallback.
+  Safari not tested.
+
 ## Eval cases collected so far
 Cases found while building. All are now in `evals/cases.py` (D51); kept here for
 the history of where each came from.

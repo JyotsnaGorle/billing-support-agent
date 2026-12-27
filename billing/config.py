@@ -49,6 +49,24 @@ WHISPER_REVISION = os.getenv(
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "en") or None  # empty: detect the language
 
 
+# "There's a reply waiting" notice when the chat tab is hidden (D61). The clip
+# is generated once with ElevenLabs (python -m billing.tts); without it the
+# browser's own voice says the same sentence.
+NOTICE_TEXT = "There's a reply waiting for you."
+NOTICE_PATH = ROOT / "data" / "voice" / "reply-waiting.mp3"
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY")
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")  # "George"
+ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5")
+
+
+def reply_notice_enabled() -> bool:
+    """REPLY_NOTICE=on (default) shows the "tell me when a reply is ready" option."""
+    value = os.getenv("REPLY_NOTICE", "on").strip().lower()
+    if value not in ("on", "off"):
+        raise ValueError(f"REPLY_NOTICE must be 'on' or 'off', not {value!r}")
+    return value == "on"
+
+
 def voice_input_enabled() -> bool:
     """VOICE_INPUT=on (default) shows the microphone and loads Whisper; off hides both."""
     value = os.getenv("VOICE_INPUT", "on").strip().lower()
