@@ -912,7 +912,7 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
   `not_called("get_invoices")`: no tool should be called before the customer
   asks). To measure when the quota allows (R15).
 
-### D59. Voice input: local speech-to-text with faster-whisper (in progress, 2026-12-27)
+### D59. Voice input: local speech-to-text with faster-whisper (done, 2026-12-27)
 - **Chosen:** `faster-whisper` (CTranslate2), running locally on the CPU with
   8-bit weights. Recordings never leave the machine. Groq's hosted
   `whisper-large-v3` was not chosen: it would send customer voice to a third
@@ -971,9 +971,18 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
 - **Limits of the normalizer:** IDs are assumed to be 4 digits, as in our
   data. "invoice 10.05" with no currency is read as an ID, not an amount; the
   customer sees the transcript in the textbox before sending and can fix it.
-- **Steps:** 1. `billing/speech.py` and tests (done). 2. Measurement (done).
-  3. Microphone in the UI, deleting each recording after transcription.
-  4. Log and README.
+- **UI (step 3):** a `gr.Audio` microphone recorder under the textbox. On
+  stop, the transcript is **appended** to the textbox (a half-typed question
+  isn't lost), the recorder is cleared, and the recording file is deleted in
+  every case, also when transcription fails. Errors and invoice-ID doubts
+  (D60) appear as pop-up notices; the debug panel shows timing, confidence and
+  what Whisper heard. Recordings under 0.5 s count as no speech.
+  `VOICE_INPUT=on|off` (default on); with off, there's no recorder and Whisper
+  isn't loaded. The model loads at startup, after the policy index. Gradio runs
+  one transcription at a time and queues the rest, which suits a CPU-bound
+  task.
+- **Tested:** with synthetic voices only. A real voice and microphone test is
+  next, and will also set the D60 threshold.
 
 ### D60. Checking invoice IDs in voice input (done, 2026-12-27)
 - **The risk:** a misheard invoice ID. Three cases: an ID that doesn't
