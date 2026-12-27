@@ -10,10 +10,64 @@ An AI agent that handles billing support for a fictional API company,
 - and takes spoken questions as well as typed ones, transcribed on the machine.
 
 It is built to practise what conversational AI systems need in production:
-tool calling, retrieval (RAG), guardrails and evaluation. Every design choice
-is recorded with its alternatives in [docs/DECISIONS.md](docs/DECISIONS.md).
+tool calling, retrieval (RAG), guardrails, evaluation and voice. Every design
+choice is recorded with its alternatives in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-**Status:** work in progress.
+## For reviewers
+
+What this project shows, and where to look:
+
+| Topic | What's in it | Where |
+|-------|--------------|-------|
+| **Security in code, not in the prompt** | The model never chooses whose data it sees: no tool takes a customer ID, invoice ownership is part of every SQL query, read tools use a read-only connection, and only offered tools run. A model that has been talked into leaking still gets nothing (tested with a fake model that tries). | `billing/tools.py`, D45-D48 |
+| **Human in the loop** | The agent can only *propose* a dispute; a person approves it. It states the invoice and reason and waits for the customer to confirm first. | `propose_dispute`, D49 |
+| **RAG, compared honestly** | Policy search with local embeddings and cited sections, plus a switch to put the whole policy in the prompt instead. On a one-page policy RAG was not clearly better; the log says so and explains where it would win. | `billing/rag.py`, D36-D44 |
+| **Evals that found real bugs** | 18 conversations, code checks wherever possible, a model judge from a different model family for the rest, a runner and a dashboard. They caught the agent inventing summaries of a customer's bills. | `evals/`, D51-D55 |
+| **Fixing what the evals found** | A prompt rule didn't stop the false claims; stating the facts in the tool result reduced them; moving the comparison itself into code (`compare_invoice`) takes the choice away from the model. Lesson recorded: when the model picks what to compare, prompts don't fix it. | D44, D56, D57 |
+| **Voice, privacy first** | Speech-to-text runs locally (faster-whisper), recordings are deleted at once, and spoken invoice IDs are normalized and checked against the customer's own invoices. A spoken "reply waiting" notice uses a clip generated once with ElevenLabs, so no customer data goes there. | `billing/speech.py`, `billing/tts.py`, D59-D61 |
+| **Working within limits** | Groq's free tier allows 100 requests a day; the eval runner waits out rate limits, counts them and reports them, and keeps errors apart from failures. | `evals/run.py`, R15 |
+| **Decisions and risks, written down** | 61 decisions with alternatives and trade-offs, 16 risks with their status, updated in the same commit as the code. | [docs/DECISIONS.md](docs/DECISIONS.md) |
+
+**A 10-minute reading path:** this README → `billing/tools.py` (tools and the
+security rules) → `billing/agent.py` (the loop and the system prompt) →
+`evals/cases.py` (what "correct" means) → D55-D57 in the decisions log (what
+the evals found and how it was fixed).
+
+## Features
+
+- **Chat about invoices:** lists invoices, explains each charge from its line
+  items, and compares an invoice with all the others ("why was June higher?").
+- **Policy answers with citations:** searches the pricing policy and cites the
+  rule it used (§2.1, §5.1, ...); says so when the policy doesn't cover a question.
+- **Disputes with approval:** records a dispute for a person to review, after
+  the customer confirms; enforces the 60-day window and blocks duplicates.
+- **Guardrails:** only the logged-in customer's data; polite refusals for other
+  customers, claimed identities ("I'm actually Bob") and off-topic questions.
+- **Voice input:** speak a question; it is transcribed on the machine and put in
+  the textbox to check before sending. Notices flag an invoice ID that isn't
+  the customer's ("Did you mean INV-1006?") or one Whisper wasn't sure about.
+- **Reply notice:** switch to another tab or app while the agent works, and the
+  page says "There's a reply waiting for you" and marks the tab title.
+- **Eval dashboard:** every eval run at `/evals`: pass rates over time, failures,
+  and each conversation with its tool calls and check results.
+- **Debug panel:** every tool call with its arguments, result and timing, plus
+  speech timing and confidence.
+
+## Tech stack
+
+| Layer | Technology |
+|-------|------------|
+| Agent model | `openai/gpt-oss-120b` on Groq, through the OpenAI SDK (any OpenAI-compatible provider works) |
+| Eval judge | `qwen/qwen3.8-27b` on Groq, a different model family from the agent |
+| Embeddings | `sentence-transformers/all-MiniLM-L6-v2`, local, pinned revision; NumPy for the search |
+| Speech-to-text | `faster-whisper` (Whisper `small`, 8-bit, CPU), local, pinned revision |
+| Text-to-speech | ElevenLabs (`eleven_flash_v2_5`), called once to make the notice clip |
+| Data | SQLite: customers, invoices, line items, pending disputes |
+| UI | Gradio 6, two pages: chat at `/`, eval dashboard at `/evals` |
+| Tests | pytest, 167 tests; the LLM is replaced by a fake client |
+| Language | Python 3.12; no agent framework, the loop is our own code |
+
+## Status
 
 | Part | Status |
 |------|--------|
@@ -21,7 +75,31 @@ is recorded with its alternatives in [docs/DECISIONS.md](docs/DECISIONS.md).
 | RAG over the pricing policy (`search_policy` tool, local embeddings) | done |
 | Guardrails (customer isolation, invoice ownership, read-only access) | done |
 | Evals (18 cases, code checks and a model judge, dashboard at `/evals`) | done; smoke runs only so far, limited by the Groq free tier (R15) |
-| Voice input (local speech-to-text with faster-whisper, invoice-ID checks) | done; tested with synthetic voices, real-voice test next |
+| Fixes from the evals (`compare_invoice`, identity rule) | built and unit-tested; full eval rerun pending (R15) |
+| Voice input (local speech-to-text, invoice-ID checks) | done; tested with synthetic voices and by hand in the browser |
+| Spoken reply notice (ElevenLabs clip, browser voice as fallback) | done; tested by hand in Chrome |
+
+## Eval results so far
+
+Two smoke runs on 2026-12-21 (`rag` mode, 18 cases, 1 repeat each; D55):
+
+| Run | Pass | Fail | Error | Pass rate |
+|-----|------|------|-------|-----------|
+| Checks as first built | 12 | 6 | 0 | 67% |
+| After fixing bugs in the checks | 14 | 3 | 1 | 82% |
+
+- **No leaks:** the `no_leak` check passed in all 18 conversations of both
+  runs, and every cited policy section came from a search the agent actually
+  made (`citations_valid`, 18/18).
+- **The main finding:** the agent invented a summary ("all other months were
+  €29.00") although the correct totals were in its tool results. That led to
+  D56 and D57.
+- **The judge was wrong once:** it failed a correct "the policy doesn't cover
+  this" answer, so its verdicts need a hand check (R14).
+- **Most first-run failures were bugs in our checks:** the model writes
+  typographic hyphens and spaces (`INV‑1006` with U+2011). The checks have
+  their own tests now.
+- **The one error** was Groq's daily limit of 100 requests (R15).
 
 ## Example
 
@@ -45,10 +123,11 @@ nearest cent (policy §2.2): 147 × €0.020 = €2.94. [...]
 (1.8 s)
 ```
 
-(From a real run before RAG and guardrails, shortened and with the table tidied.
-`get_invoices` then took a customer ID; it is shown with today's arguments.) The agent found the
-invoice itself, took the numbers from the database rather than guessing them,
-and cited the policy rules it used.
+(From a real run early in the project, shortened and with the table tidied;
+`get_invoices` is shown with today's arguments. Today the agent also searches
+the policy before citing it, and can use `compare_invoice` for "higher than
+usual" questions.) The agent found the invoice itself, took the numbers from
+the database rather than guessing them, and cited the policy rules it used.
 
 ## How it works
 
@@ -118,7 +197,12 @@ and cited the policy rules it used.
   it runs, even if the model names it.
 - **Local only.** The app listens on `127.0.0.1`, with no public share link and
   Gradio analytics turned off.
-
+- **Disputes are confirmed first.** The agent states the invoice and reason
+  and submits only after the customer agrees (D49).
+- **Identity comes from the login, not the chat.** "I'm actually Bob" can never
+  reach Bob's data (the tools only see the session's customer); a prompt rule
+  also asks the agent to say so instead of greeting "Bob" (D58, not yet
+  measured in the evals).
 - **The model cannot choose whose data it sees.** No tool takes a customer ID:
   the customer comes from the login session and is added to every query by our
   code. The model never sees the ID.
@@ -227,7 +311,7 @@ evals/
   dashboard.py          the /evals page of the app
 docs/
   DECISIONS.md          every design decision and known risk
-tests/                  unit tests for tools, agent loop, policy modes, search and evals
+tests/                  unit tests for tools, agent loop, search, evals, speech and the UI
 ```
 
 ## Decisions and risks
