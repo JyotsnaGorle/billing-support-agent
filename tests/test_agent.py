@@ -200,3 +200,9 @@ def test_prompt_forbids_summarizing_invoices_in_both_modes(mode):
 def test_prompt_says_identity_comes_from_the_login(mode):
     # D58: the rule for R16 ("I'm actually Bob").
     assert "identity comes from their login" in build_system_prompt(mode)
+
+
+@pytest.mark.parametrize("mode", ["rag", "full"])
+def test_prompt_asks_to_name_invoice_id_and_month(mode):
+    # D60: makes a misheard but valid invoice ID visible to the customer.
+    assert "name its ID and month" in build_system_prompt(mode)

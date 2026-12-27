@@ -58,6 +58,12 @@ def test_too_long_recording_is_refused_before_transcribing():
     assert not fake.read  # the expensive part never ran
 
 
+def test_very_short_recording_is_treated_as_no_speech():
+    fake = FakeWhisper([segment("uh")], duration=0.3)
+    result = transcribe("clip.wav", model=fake)
+    assert "didn't catch any speech" in result.error and not fake.read
+
+
 def test_silence_gives_a_friendly_error():
     result = transcribe("clip.wav", model=FakeWhisper([]))
     assert result.text == "" and "didn't catch any speech" in result.error
@@ -126,3 +132,62 @@ def test_transcript_keeps_what_whisper_wrote():
     result = transcribe("clip.wav", model=FakeWhisper([segment("Dispute invoice 10.05")]))
     assert result.text == "Dispute invoice INV-1005"
     assert result.raw_text == "Dispute invoice 10.05"
+
+
+# --- Doubts about invoice IDs (D60) -------------------------------------------
+
+from billing.speech import NUMBER_CONFIDENCE_THRESHOLD, Transcript, invoice_id_notices
+
+ALICE_IDS = [f"INV-{n}" for n in range(1001, 1007)]
+
+
+def heard(text, number_confidence=0.8):
+    return Transcript(text=text, error=None, audio_seconds=3.0, seconds=1.0,
+                      number_confidence=number_confidence)
+
+
+def test_own_invoice_heard_clearly_gives_no_notice():
+    assert invoice_id_notices(heard("Dispute invoice INV-1006"), ALICE_IDS) == []
+
+
+def test_unknown_id_one_digit_off_suggests_the_close_one():
+    [notice] = invoice_id_notices(heard("Show me INV-1016"), ALICE_IDS)
+    assert "INV-1016" in notice and "Did you mean INV-1006?" in notice
+
+
+def test_unknown_id_with_several_close_ones_suggests_none():
+    # INV-1000 is one digit away from INV-1001..1006 alike
+    [notice] = invoice_id_notices(heard("Show me INV-1000"), ALICE_IDS)
+    assert "Did you mean" not in notice and "Please check the number" in notice
+
+
+def test_another_customers_id_is_just_not_on_your_account():
+    # Bob's INV-1007 is not revealed as existing: same message as a made-up ID
+    [notice] = invoice_id_notices(heard("Show me INV-1007"), ALICE_IDS)
+    assert notice.startswith("I heard INV-1007, but there's no invoice with that number")
+
+
+def test_unsure_number_asks_to_check_or_repeat():
+    low = NUMBER_CONFIDENCE_THRESHOLD - 0.1
+    [notice] = invoice_id_notices(heard("Dispute INV-1006", number_confidence=low), ALICE_IDS)
+    assert "not sure I heard the invoice number" in notice
+
+
+def test_no_invoice_id_no_notice_even_if_unsure():
+    assert invoice_id_notices(heard("I made 147 calls", number_confidence=0.1), ALICE_IDS) == []
+
+
+def test_number_confidence_is_the_lowest_digit_word():
+    words = [SimpleNamespace(word=" invoice", probability=0.2),   # not a number: ignored
+             SimpleNamespace(word=" 10", probability=0.86),
+             SimpleNamespace(word=".05", probability=0.74)]
+    seg = segment("invoice 10.05")
+    seg.words = words
+    result = transcribe("clip.wav", model=FakeWhisper([seg]))
+    assert result.number_confidence == 0.74
+
+
+def test_word_probabilities_are_requested():
+    fake = FakeWhisper([segment("Hello")])
+    transcribe("clip.wav", model=fake)
+    assert fake.kwargs["word_timestamps"] is True

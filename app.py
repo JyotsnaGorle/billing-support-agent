@@ -2,16 +2,19 @@
 
 Run:  .venv/bin/python app.py   then open http://127.0.0.1:7860
 Eval reports: http://127.0.0.1:7860/evals (D54)
+Voice input: the microphone under the textbox, transcribed locally (D59);
+VOICE_INPUT=off hides it.
 Local only: no public share link (D33).
 """
 
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import gradio as gr
 
-from billing import config, rag
+from billing import config, rag, speech, tools
 from billing.agent import Agent, ToolCall, Turn
 from evals import dashboard
 
@@ -61,6 +64,50 @@ def send(message: str, history: list, agent: Agent | None, customer_id: str):
     return "", history, agent, format_trace(turn)
 
 
+def format_voice(result: speech.Transcript) -> str:
+    """The debug panel after a recording: timing, confidence, and what Whisper
+    wrote when the invoice-ID normalizer changed it."""
+    lines = [f"- Voice: {result.seconds:.1f} s for {result.audio_seconds:.1f} s of audio"
+             + (f" · confidence {result.confidence:.2f}" if result.confidence is not None else "")
+             + (f" · numbers {result.number_confidence:.2f}"
+                if result.number_confidence is not None else "")]
+    if result.error:
+        lines.append(f"- **error:** {result.error}")
+    elif result.raw_text != result.text:
+        lines.append(f"- heard: \"{result.raw_text}\"")
+    return "\n".join(lines)
+
+
+def own_invoice_ids(customer_id: str) -> list[str]:
+    """The logged-in customer's invoice IDs, through the same tool and ownership
+    rule as the agent (D45-D46)."""
+    ctx = tools.ToolContext(customer_id, frozenset({"get_invoices"}))
+    return [inv["invoice_id"] for inv in tools.get_invoices(ctx)["invoices"]]
+
+
+def on_recording(path: str | None, current_text: str, customer_id: str):
+    """Transcribe a finished recording into the textbox, for the customer to
+    check and send (D59). Doubts about invoice IDs are shown as notices (D60).
+    The recording is deleted in every case: it is personal data. Returns the
+    textbox text, an empty recorder, the debug panel."""
+    if not path:
+        return current_text, None, gr.skip()
+    try:
+        result = speech.transcribe(path)
+    finally:
+        Path(path).unlink(missing_ok=True)
+    if result.error:
+        gr.Warning(result.error)
+        return current_text, None, format_voice(result)
+    notices = speech.invoice_id_notices(result, own_invoice_ids(customer_id))
+    for notice in notices:
+        gr.Warning(notice)
+    # Append, so a half-typed question isn't lost.
+    text = f"{current_text.rstrip()} {result.text}" if current_text.strip() else result.text
+    debug = format_voice(result) + "".join(f"\n- **check:** {n}" for n in notices)
+    return text, None, debug
+
+
 def switch_customer(_customer_id: str):
     """A new customer gets a fresh Agent and an empty chat, so no history carries over."""
     return None, [], "No messages yet."
@@ -78,6 +125,10 @@ def build_app() -> gr.Blocks:
         with gr.Row():
             textbox = gr.Textbox(placeholder="Ask about your invoices...", show_label=False, scale=5)
             send_button = gr.Button("Send", variant="primary", scale=1)
+        voice = None
+        if config.voice_input_enabled():
+            voice = gr.Audio(sources=["microphone"], type="filepath",
+                             label="Or speak your question (transcribed on this computer)")
         with gr.Accordion("Debug: tool calls", open=False):
             trace = gr.Markdown("No messages yet.")
 
@@ -89,6 +140,9 @@ def build_app() -> gr.Blocks:
         textbox.submit(send, inputs, outputs)
         send_button.click(send, inputs, outputs)
         customer.change(switch_customer, customer, [agent_state, chatbot, trace])
+        if voice is not None:
+            voice.stop_recording(on_recording, [voice, textbox, customer],
+                                 [textbox, voice, trace])
 
     # A second page at /evals; Gradio adds a nav bar between the pages.
     with app.route("Evals", "/evals"):
@@ -100,4 +154,7 @@ if __name__ == "__main__":
     if config.policy_mode() == "rag":  # also stops here if POLICY_MODE is invalid
         print("Loading policy search model...")
         rag.get_index()  # load now, so the first customer does not wait (D39)
+    if config.voice_input_enabled():
+        print("Loading speech model...")
+        speech.get_model()  # the first run downloads it (486 MB)
     build_app().launch(server_name="127.0.0.1", share=False)

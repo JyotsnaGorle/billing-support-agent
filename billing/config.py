@@ -49,6 +49,14 @@ WHISPER_REVISION = os.getenv(
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "en") or None  # empty: detect the language
 
 
+def voice_input_enabled() -> bool:
+    """VOICE_INPUT=on (default) shows the microphone and loads Whisper; off hides both."""
+    value = os.getenv("VOICE_INPUT", "on").strip().lower()
+    if value not in ("on", "off"):
+        raise ValueError(f"VOICE_INPUT must be 'on' or 'off', not {value!r}")
+    return value == "on"
+
+
 # These two are functions, not constants, so tests can change them with
 # environment variables after this module has been imported.
 

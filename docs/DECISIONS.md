@@ -975,6 +975,40 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
   3. Microphone in the UI, deleting each recording after transcription.
   4. Log and README.
 
+### D60. Checking invoice IDs in voice input (done, 2026-12-27)
+- **The risk:** a misheard invoice ID. Three cases: an ID that doesn't
+  exist for this customer ("1016" for "1006"); another valid ID of the same
+  customer ("1005" for "1006"), the hardest; and Whisper unsure about the
+  number. Ownership in code (D46) already stops another customer's invoice,
+  and disputes are already confirmed (D49).
+- **Chosen, three layers:**
+  - **A. IDs checked against the customer's own invoices**, right after
+    transcription, before anything is sent (`invoice_id_notices()`). An ID
+    that isn't theirs gives a notice: "I heard INV-1016, but there's no
+    invoice with that number on your account. Did you mean INV-1006?" A
+    suggestion is made only when exactly one of their IDs differs by one
+    digit. Another customer's ID gets the same message as a made-up one, so
+    nothing is revealed. No model call.
+  - **B. "Please check or say it again" when Whisper is unsure**: Whisper now
+    reports a probability per word (`word_timestamps=True`); the lowest among
+    words with digits is `number_confidence`. Below 0.4, and only when the
+    transcript contains an invoice ID: "I'm not sure I heard the invoice
+    number right. Please check it, or say it again." Costs about 0.1 s per
+    clip.
+  - **C. The agent names the invoice with its month** (prompt rule): "INV-1005
+    (October 2026)", so a wrong but valid ID is visible in the answer. Applies
+    to typed messages too.
+- **Not chosen:** confirming every invoice ID before answering: an extra round
+  trip on every voice question, and more quota (R15). Kept for disputes (D49),
+  where a wrong ID has real consequences.
+- **Where the notices appear:** as pop-up notices next to the textbox, and in
+  the debug panel. The transcript stays in the textbox for the customer to fix
+  or record again. A later voice-only front end would speak the same checks.
+- **Threshold, measured on the synthetic clips:** correctly heard numbers
+  scored 0.43-0.89, so the planned 0.5 would have asked 2 of 6 correct
+  transcriptions to be repeated. 0.4 gives no false alarms there, with little
+  margin. Word probability is a noisy signal; to revisit with real voices.
+
 ## Eval cases collected so far
 Cases found while building. All are now in `evals/cases.py` (D51); kept here for
 the history of where each came from.

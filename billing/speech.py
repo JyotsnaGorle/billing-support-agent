@@ -22,6 +22,12 @@ from billing import config
 log = logging.getLogger(__name__)
 
 MAX_AUDIO_SECONDS = 30  # longer recordings are refused, so one can't tie up the CPU
+MIN_AUDIO_SECONDS = 0.5  # shorter ones are an accidental click, not a question
+# Below this word probability for a number, ask the customer to check the invoice
+# ID (D60). Measured on clean synthetic speech: correctly heard numbers scored
+# 0.43-0.89, so 0.4 gives no false alarms there but little margin. To revisit
+# with real voices.
+NUMBER_CONFIDENCE_THRESHOLD = 0.4
 
 # A hint text for Whisper with our billing terms, so it writes "INV-1006" and
 # "overage" rather than guesses that sound alike. Whisper treats it as text that
@@ -63,6 +69,7 @@ class Transcript:
     language: str | None = None
     confidence: float | None = None  # 0-1, from Whisper's average log-probability
     raw_text: str = ""        # what Whisper wrote, before normalize_invoice_ids()
+    number_confidence: float | None = None  # lowest probability of a word with digits
 
 
 _model = None
@@ -113,7 +120,10 @@ def transcribe(path: str | Path, model=None) -> Transcript:
             initial_prompt=INITIAL_PROMPT,
             vad_filter=True,     # skip silence, where Whisper tends to invent text
             beam_size=5,
+            word_timestamps=True,  # gives a probability per word, for numbers (D60)
         )
+        if info.duration < MIN_AUDIO_SECONDS:
+            return failed("I didn't catch any speech. Please try again.", info.duration)
         if info.duration > MAX_AUDIO_SECONDS:
             return failed(f"The recording is too long. Please keep it under "
                           f"{MAX_AUDIO_SECONDS} seconds.", info.duration)
@@ -133,4 +143,46 @@ def transcribe(path: str | Path, model=None) -> Transcript:
         seconds=time.perf_counter() - start,
         language=info.language,
         confidence=_confidence(segments),
+        number_confidence=_number_confidence(segments),
     )
+
+
+def _number_confidence(segments) -> float | None:
+    """The lowest probability among words that contain a digit, such as "10",
+    ".05" or "-1006,". None if the recording had no numbers."""
+    probs = [w.probability for s in segments for w in (getattr(s, "words", None) or [])
+             if any(ch.isdigit() for ch in w.word)]
+    return min(probs) if probs else None
+
+
+INVOICE_ID = re.compile(r"\bINV-(\d{4})\b")
+
+
+def invoice_id_notices(transcript: Transcript, own_invoice_ids: list[str]) -> list[str]:
+    """Doubts about the invoice IDs in a transcript, as messages for the customer (D60).
+
+    Two checks, before anything is sent to the agent:
+    - an ID that isn't one of the customer's own invoices. If exactly one of
+      theirs differs by one digit, it is suggested. Only the customer's own IDs
+      are used, so this reveals nothing about other customers.
+    - Whisper was unsure about a number (NUMBER_CONFIDENCE_THRESHOLD).
+    """
+    heard = INVOICE_ID.findall(transcript.text)
+    if not heard:
+        return []
+    own = {i.removeprefix("INV-") for i in own_invoice_ids}
+    notices = []
+    for digits in dict.fromkeys(heard):  # each ID once, in order
+        if digits in own:
+            continue
+        close = [o for o in sorted(own)
+                 if sum(a != b for a, b in zip(o, digits)) == 1]
+        message = f"I heard INV-{digits}, but there's no invoice with that number on your account."
+        message += f" Did you mean INV-{close[0]}?" if len(close) == 1 else " Please check the number."
+        notices.append(message)
+    unsure = (transcript.number_confidence is not None
+              and transcript.number_confidence < NUMBER_CONFIDENCE_THRESHOLD)
+    if unsure and not notices:
+        notices.append("I'm not sure I heard the invoice number right. "
+                       "Please check it, or say it again.")
+    return notices
