@@ -4,3 +4,5 @@ python-dotenv>=1.0
 pytest>=8
 sentence-transformers>=6.0
 faster-whisper>=1.2
+# faster-whisper 1.2.1 calls av.open(metadata_errors=...), which av 19 removed (D59)
+av>=11,<19

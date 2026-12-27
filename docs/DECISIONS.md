@@ -932,9 +932,35 @@ Two runs, `rag` mode, 1 repeat, 18 cases each.
   runs; the silence filter (`vad_filter`) is on, since Whisper invents text on
   silence. Failures come back as a customer-facing message, never an
   exception; details go to the log.
-- **Steps:** 1. `billing/speech.py` and tests (done). 2. Measurement with
-  synthetic clips. 3. Microphone in the UI, deleting each recording after
-  transcription. 4. Log and README.
+- **Dependency pin:** `av>=11,<19`. faster-whisper 1.2.1 calls
+  `av.open(..., metadata_errors="ignore")`, which `av` 19 no longer accepts:
+  every transcription failed with a `TypeError` (found in the measurement).
+  `av` 18.1.1 works. Remove the pin when faster-whisper supports `av` 19.
+- **Measurement (2026-12-27):** 10 billing questions spoken by macOS `say` in
+  three voices (Samantha US, Daniel GB, Rishi IN), `small` model, int8, CPU.
+  A synthetic voice in a quiet file is a best case; real voices and
+  microphones will do worse.
+
+  | Voice | Hint | Exact | IDs found | `INV-` form | Time per clip |
+  |-------|------|-------|-----------|-------------|---------------|
+  | Samantha | yes | 8/10 | 2/3 | 1/3 | 1.2 s for 2.7 s audio |
+  | Daniel | yes | 7/10 | 2/3 | 2/3 | 1.1 s for 2.8 s audio |
+  | Rishi | yes | 7/10 | 2/3 | 1/3 | 1.1 s for 3.1 s audio |
+  | Samantha | no | 8/10 | 2/3 | 0/3 | 1.1 s for 2.7 s audio |
+
+  - **Speed:** about 1.1 s per clip, roughly 2.5× faster than real time. The
+    model loads in 0.5 s once downloaded.
+  - **Not real errors:** "32 euros 46" came out as "€32.46" in every run
+    (better than what was said; the "exact" column counts it as a miss), and
+    Daniel's "invoice 1001" came out as "INV-1001".
+  - **Real errors:** "invoice ten oh five" came out as "invoice 10.05" in all
+    4 runs: a spoken invoice ID turned into a decimal number. Rishi's
+    "invoice" became "invoices" once.
+  - **The hint text** made little difference to accuracy; it changed "INV
+    1006" into "INV-1006", the form our tools use.
+- **Steps:** 1. `billing/speech.py` and tests (done). 2. Measurement (done).
+  3. Microphone in the UI, deleting each recording after transcription.
+  4. Log and README.
 
 ## Eval cases collected so far
 Cases found while building. All are now in `evals/cases.py` (D51); kept here for
